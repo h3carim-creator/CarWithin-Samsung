@@ -30,6 +30,15 @@ class NavigationVoice(context: Context) {
     private var utterance = 0L
     private var currentId: String? = null
     private var speakingTurn = false
+    private var speakingStraight = false
+    private var speechStartedAt = 0L
+    private var speechEstimateMs = 0L
+    private var lastSpeechEnd = -10000L
+    private var recentSpeed = 0.0
+    private var speedSampleAt = 0L
+    private fun estimateMs(text: String): Long =
+        ((text.trim().split(Regex("\\s+")).size / (2.2 * settings.rate.coerceIn(0.7f, 1.5f)) + 1.5) * 1000).toLong().coerceAtLeast(2500L)
+
     private var previous = NavigationStatus.IDLE
     private var previousRoute: MotorcycleRoute? = null
     private var previousReroute = ReroutingState()
@@ -44,6 +53,7 @@ class NavigationVoice(context: Context) {
     private fun resetGuidance() {
         straightAnchor = null; previewedIndex = -1; guidanceIndex = -1
         announced = 0; lastTurnAt = -10000L; lastGuidanceAt = -10000L
+        recentSpeed = 0.0; speedSampleAt = 0L
     }
 
     // Valhalla Continue (8) only: retain stays, merges, ramps and name changes.
@@ -73,7 +83,7 @@ class NavigationVoice(context: Context) {
         if (result != TextToSpeech.SUCCESS) { voiceStatus = "TTS initialization failed"; return }
         initialized = true
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) { handler.post { if (utteranceId == currentId && currentId != null) speechStartedAt = SystemClock.elapsedRealtime() } }
             override fun onDone(utteranceId: String?) { finish(utteranceId) }
             @Deprecated("Deprecated in Android")
             override fun onError(utteranceId: String?) { finish(utteranceId) }
@@ -102,7 +112,7 @@ class NavigationVoice(context: Context) {
     }
 
     private fun finish(id: String?) {
-        handler.post { if (id == currentId) { currentId = null; speakingTurn = false; releaseFocus() } }
+        handler.post { if (id != null && id == currentId) { currentId = null; speakingTurn = false; speakingStraight = false; lastSpeechEnd = SystemClock.elapsedRealtime(); releaseFocus() } }
     }
 
     private fun releaseFocus() {
@@ -111,14 +121,17 @@ class NavigationVoice(context: Context) {
     }
 
     private fun silence() {
+        if (currentId != null) lastSpeechEnd = SystemClock.elapsedRealtime()
         currentId = null
+        speakingStraight = false
         speakingTurn = false
         tts?.stop()
         releaseFocus()
     }
 
-    private fun speak(text: String, turn: Boolean = false): Boolean {
+    private fun speak(text: String, turn: Boolean = false, straight: Boolean = false): Boolean {
         if (!enabled || !ready || closed || text.isBlank()) return false
+        if (turn && currentId != null) return false
         silence()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(attributes)
@@ -132,10 +145,13 @@ class NavigationVoice(context: Context) {
         val id = "navigation-${++utterance}"
         currentId = id
         speakingTurn = turn
+        speakingStraight = straight
+        speechStartedAt = SystemClock.elapsedRealtime()
+        speechEstimateMs = estimateMs(text)
         if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             silence(); return false
         }
-        handler.postDelayed({ if (currentId == id) silence() }, 20000L)
+        handler.postDelayed({ if (currentId == id) silence() }, maxOf(20000L, speechEstimateMs + 8000L))
         return true
     }
 
@@ -212,25 +228,46 @@ class NavigationVoice(context: Context) {
         val step = steps[index]
         if (guidanceIndex != index) {
             guidanceIndex = index; announced = if (previewedIndex == index) 1 else 0
-            if (speakingTurn) silence()
+            if (speakingTurn && previewedIndex != index) silence()
             if (previewedIndex != index) previewedIndex = -1
         }
         val now = SystemClock.elapsedRealtime()
-        val prefix = ""
+        val speed = nav.speedKmh.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        // Retain recent higher speed briefly to avoid late prompts during acceleration/deceleration.
+        val elapsed = if (speedSampleAt == 0L) 0.0 else (now - speedSampleAt).coerceAtLeast(0L) / 1000.0
+        recentSpeed = maxOf(speed, recentSpeed - elapsed * 4.0)
+        speedSampleAt = now
+        val predictionSpeed = recentSpeed.coerceAtLeast(15.0) / 3.6
+        val secondsToTurn = distance / predictionSpeed
+        val reaction = when { recentSpeed <= 40 -> 8.0; recentSpeed <= 70 -> 12.0; recentSpeed <= 100 -> 18.0; else -> 22.0 }
+        val instruction = clean(step)
+        val earlySpeech = estimateMs("In ${metersText(distance)}, ${lower(instruction)}.") / 1000.0
+        val immediateWindow = maxOf(4.0, earlySpeech + 2.0)
+        val earlyWindow = reaction + earlySpeech + 2.0
         val limits = when {
-            nav.speedKmh <= 40 -> intArrayOf(200, 80, 20)
-            nav.speedKmh <= 70 -> intArrayOf(400, 150, 40)
-            nav.speedKmh <= 100 -> intArrayOf(800, 300, 80)
+            recentSpeed <= 40 -> intArrayOf(200, 80, 20)
+            recentSpeed <= 70 -> intArrayOf(400, 150, 40)
+            recentSpeed <= 100 -> intArrayOf(800, 300, 80)
             else -> intArrayOf(1000, 500, 100)
         }
-        val stage = when { distance <= limits[2] -> 3; distance <= limits[1] -> 2; distance <= limits[0] -> 1; else -> 0 }
+        val stage = when {
+            distance <= limits[2] || secondsToTurn <= immediateWindow -> 3
+            distance <= limits[1] -> 2
+            distance <= limits[0] || secondsToTurn <= earlyWindow -> 1
+            else -> 0
+        }
+        // Cancel low-priority speech only if a maneuver is becoming time-critical.
+        if (speakingStraight && stage > 0) silence()
         val remaining = nav.remainingDistanceMeters
         if (straightAnchor == null && remaining.isFinite()) straightAnchor = remaining
         val interval = if (settings.detail == "detailed") 5000.0 else 10000.0
         if (stage == 0 && settings.detail != "minimal" && "turn" in settings.events &&
             remaining.isFinite() && (straightAnchor ?: remaining) - remaining >= interval &&
             currentId == null && now - lastGuidanceAt >= 8000L) {
-            if (speak(prefix + "Continue for ${metersText(distance)} to the next instruction.", turn = true)) {
+            val text = "Continue for ${metersText(distance)} to the next instruction."
+            val needed = estimateMs(text) / 1000.0 + 8.0 + maxOf(earlyWindow, limits[0] / predictionSpeed)
+            if (secondsToTurn <= needed || now - lastSpeechEnd < 8000L) return
+            if (speak(text, turn = true, straight = true)) {
                 straightAnchor = remaining; lastGuidanceAt = now
             }
             return
@@ -238,10 +275,10 @@ class NavigationVoice(context: Context) {
         if (step.type in 1..6 || plainContinue(step) || eventKey(step) !in settings.events) return
         if (stage == 0 || stage <= announced || (settings.detail == "minimal" && stage != 3)) return
         if (settings.detail != "detailed" && stage == 2 && announced >= 1) return
-        if (stage != 3 && (now - lastGuidanceAt < 8000L || currentId != null)) return
+        if (stage != 3 && (now - lastGuidanceAt < 8000L || now - lastSpeechEnd < 8000L || currentId != null)) return
         // Never interrupt a status warning with a turn reminder.
         if (currentId != null && !speakingTurn) return
-        val instruction = clean(step)
+        if (currentId != null) return
         if (instruction.isBlank()) return
         var phrase = "In ${metersText(distance)}, ${lower(instruction)}"
         if (stage == 3 && distance <= 10) phrase = instruction
@@ -258,7 +295,12 @@ class NavigationVoice(context: Context) {
                 combined = index + 1
             }
         }
-        if (speak(prefix + phrase + ".", turn = true)) {
+        // Do not begin a long compound phrase too close to the first maneuver.
+        if (combined >= 0 && secondsToTurn < estimateMs(phrase) / 1000.0 + 2.0) {
+            phrase = "In ${metersText(distance)}, ${lower(instruction)}"
+            combined = -1
+        }
+        if (speak(phrase + ".", turn = true)) {
             announced = stage; lastTurnAt = now; lastGuidanceAt = now
             straightAnchor = remaining
             if (combined >= 0) previewedIndex = combined
