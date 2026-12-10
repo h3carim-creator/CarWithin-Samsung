@@ -29,6 +29,7 @@ class NavigationVoice(context: Context) {
     private var focus: AudioFocusRequest? = null
     private var utterance = 0L
     private var currentId: String? = null
+    private var speakingTurn = false
     private var previous = NavigationStatus.IDLE
     private var previousRoute: MotorcycleRoute? = null
     private var previousReroute = ReroutingState()
@@ -72,7 +73,7 @@ class NavigationVoice(context: Context) {
     }
 
     private fun finish(id: String?) {
-        handler.post { if (id == currentId) { currentId = null; releaseFocus() } }
+        handler.post { if (id == currentId) { currentId = null; speakingTurn = false; releaseFocus() } }
     }
 
     private fun releaseFocus() {
@@ -82,11 +83,12 @@ class NavigationVoice(context: Context) {
 
     private fun silence() {
         currentId = null
+        speakingTurn = false
         tts?.stop()
         releaseFocus()
     }
 
-    private fun speak(text: String): Boolean {
+    private fun speak(text: String, turn: Boolean = false): Boolean {
         if (!enabled || !ready || closed || text.isBlank()) return false
         silence()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -98,6 +100,7 @@ class NavigationVoice(context: Context) {
         focus = request
         val id = "navigation-${++utterance}"
         currentId = id
+        speakingTurn = turn
         if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             silence(); return false
         }
@@ -112,9 +115,11 @@ class NavigationVoice(context: Context) {
     fun update(nav: NavigationState, route: MotorcycleRoute?, reroute: ReroutingState, simulation: Boolean) {
         if (closed || !ready) return
         if (simulation != previousSimulation) {
+            val endedSimulation = previousSimulation && !simulation && previous != NavigationStatus.IDLE
             silence(); previous = NavigationStatus.IDLE; previousRoute = null
             previousReroute = ReroutingState(); maneuver = -1; announced = 0
             hadFix = false; lostFix = false; previousSimulation = simulation
+            if (endedSimulation && nav.status == NavigationStatus.IDLE) { speak("Simulation ended."); return }
         }
         val old = previous
         val oldReroute = previousReroute
@@ -148,7 +153,7 @@ class NavigationVoice(context: Context) {
             return
         }
         if (reroute.requesting || nav.status != NavigationStatus.NAVIGATING) return
-        if (maneuver != nav.maneuverIndex) { maneuver = nav.maneuverIndex; announced = 0; silence() }
+        if (maneuver != nav.maneuverIndex) { maneuver = nav.maneuverIndex; announced = 0; if (speakingTurn) silence() }
         val distance = nav.distanceToNextTurnMeters
         if (!distance.isFinite() || distance < 0 || nav.instruction.isBlank()) return
         val limits = when {
@@ -159,12 +164,12 @@ class NavigationVoice(context: Context) {
         }
         val stage = when { distance <= limits[2] -> 3; distance <= limits[1] -> 2; distance <= limits[0] -> 1; else -> 0 }
         val now = SystemClock.elapsedRealtime()
-        if (stage <= announced || now - lastTurnAt < 2500L) return
+        if (stage <= announced || now - lastTurnAt < 2500L || currentId != null) return
         val instruction = nav.instruction.trim().removePrefix("TEST ONLY: ")
         val meters = ((distance / 10).roundToInt() * 10).coerceAtLeast(10)
         val prefix = if (simulation) "Simulation. " else ""
         val phrase = if (stage == 3) instruction else "In $meters meters, ${instruction.replaceFirstChar { it.lowercase(Locale.ENGLISH) }}"
-        if (speak(prefix + phrase)) { announced = stage; lastTurnAt = now }
+        if (speak(prefix + phrase, turn = true)) { announced = stage; lastTurnAt = now }
     }
 
     fun close() {
