@@ -1,0 +1,55 @@
+name: Build iOS (450CLC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'Tools/**'
+      - 'TDSCarKit.xcodeproj/**'
+      - 'Package.swift'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 工程为无依赖生成式工程，generate_project.py 依赖 macOS 自带的 plutil。
+      # 源码不含 Apple 签名材料与 CarPlay 配件认证身份，故按官方 SOURCE-BUILD.md 做 unsigned arm64 Release 构建。
+      - name: Generate Xcode project
+        run: python3 Tools/generate_project.py
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            -derivedDataPath build/source \
+            build
+
+      # 把未签名的 .app 打成标准 IPA（Payload/TDSCarKit.app + zip）。
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/source/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -d "$APP" || { echo "找不到 $APP"; exit 1; }
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "CarWithin-${VERSION}-unsigned.ipa" Payload
+          echo "IPA_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          ls -lh "CarWithin-${VERSION}-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-iOS-unsigned
+          path: CarWithin-*-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90
