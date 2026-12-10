@@ -89,6 +89,8 @@ object NavigationSimulator {
             traveledMeters = 0.0, totalMeters = totalDistance, position = newRoute.points.first())
     }
 
+    private var simulationJob: Job? = null
+
     private var route: MotorcycleRoute? = null
 
     private var cumulativeDistances =
