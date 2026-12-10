@@ -43,6 +43,15 @@ class NavigationService : Service(), LocationListener {
         private val _rerouting = MutableStateFlow(ReroutingState())
         val rerouting = _rerouting.asStateFlow()
         private var instance: NavigationService? = null
+        private val _voiceStatus = MutableStateFlow("Voice not started")
+        val voiceStatus = _voiceStatus.asStateFlow()
+        private val _voiceEnabled = MutableStateFlow(true)
+        val voiceEnabled = _voiceEnabled.asStateFlow()
+        fun setVoiceEnabled(enabled: Boolean) {
+            _voiceEnabled.value = enabled
+            instance?.voice?.setEnabled(enabled)
+        }
+        fun testVoice(): Boolean = instance?.voice?.testVoice() ?: false
         private var originalDestination: org.maplibre.android.geometry.LatLng? = null
 
         fun setNavigationDestination(destination: org.maplibre.android.geometry.LatLng?) {
@@ -60,6 +69,37 @@ class NavigationService : Service(), LocationListener {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val rerouter = NavigationRerouter(serviceScope)
+    private var voice: NavigationVoice? = null
+    private var voiceJob: Job? = null
+
+    private fun startVoice() {
+        if (voice != null) return
+        try {
+            val controller = NavigationVoice(this)
+            voice = controller
+            controller.setEnabled(_voiceEnabled.value)
+            voiceJob = serviceScope.launch {
+                while (isActive) {
+                    try {
+                        val simulation = NavigationSimulator.isRunning
+                        controller.update(NavigationEngine.state.value,
+                            NavigationEngine.getCurrentRoute(),
+                            if (simulation) NavigationSimulator.rerouting.value else rerouter.state.value,
+                            simulation)
+                        _voiceStatus.value = controller.voiceStatus
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.w(TAG, "Voice update failed", e)
+                        _voiceStatus.value = "Voice update failed"
+                    }
+                    delay(200L)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Voice initialization failed", e)
+            _voiceStatus.value = "Voice initialization failed"
+        }
+    }
 
     private fun tickRerouter() {
         val route = NavigationEngine.getCurrentRoute()
@@ -169,7 +209,10 @@ class NavigationService : Service(), LocationListener {
             if (!_running.value) {
                 startGps()
             }
-            if (_running.value) publishNotification()
+            if (_running.value) {
+                startVoice()
+                publishNotification()
+            }
 
         } catch (e: Exception) {
             _status.value = "GPS 啟動失敗：${e.message}"
@@ -297,6 +340,11 @@ class NavigationService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
         if (instance === this) instance = null
+        voiceJob?.cancel()
+        voiceJob = null
+        try { voice?.close() } catch (e: Exception) { Log.w(TAG, "Voice cleanup failed", e) }
+        voice = null
+        _voiceStatus.value = "Voice not started"
         rerouter.reset()
         serviceScope.cancel()
         _rerouting.value = ReroutingState()
