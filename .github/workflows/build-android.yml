@@ -1,0 +1,56 @@
+
+name: Build Android (450CLC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK platform and build-tools
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-36" "build-tools;36.0.0"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            cp -a "$ANDROID_HOME/platforms/android-36" "$ANDROID_HOME/platforms/android-37"
+            sed -i 's/AndroidVersion.Api=36/AndroidVersion.Api=37/' "$ANDROID_HOME/platforms/android-37/source.properties" 2>/dev/null || true
+          fi
+
+      - name: Restore project debug keystore
+        run: base64 -d android/debug.keystore.b64 > android/app/debug.keystore
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk \
+             CarWithin-450CLC圆屏版.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-450CLC圆屏版
+          path: CarWithin-450CLC圆屏版.apk
+          if-no-files-found: error
+          retention-days: 90
