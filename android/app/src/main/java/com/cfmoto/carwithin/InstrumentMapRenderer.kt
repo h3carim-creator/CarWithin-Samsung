@@ -2,6 +2,10 @@ package com.cfmoto.carwithin
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,7 +22,11 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         val longitude: Double,
         val zoom: Double = 16.0,
         val bearing: Double = 0.0,
-        val expanded: Boolean = false
+        val expanded: Boolean = false,
+        val route: List<InstrumentPosition> = emptyList(),
+        val position: InstrumentPosition? = null,
+        val positionReliable: Boolean = false,
+        val heading: Float? = null
     ) {
         init {
             require(latitude.isFinite() && latitude in -85.0..85.0)
@@ -89,7 +97,18 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
             timeout = task
             handler.postDelayed(task, 15000L)
             snapshotter!!.start({ snapshot ->
-                finish(Result.Ready(request, snapshot.bitmap, SystemClock.elapsedRealtime()))
+                if (!closed && token == generation && busy) {
+                    try {
+                        val bitmap = snapshot.bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                            ?: error("Cannot copy map bitmap")
+                        drawOverlay(bitmap, request) { point ->
+                            snapshot.pixelForLatLng(LatLng(point.latitude, point.longitude))
+                        }
+                        finish(Result.Ready(request, bitmap, SystemClock.elapsedRealtime()))
+                    } catch (e: Exception) {
+                        finish(Result.Failed(request, e.message ?: "Map overlay failed"))
+                    }
+                }
             }, { error ->
                 finish(Result.Failed(request, error.toString()))
             })
@@ -100,6 +119,53 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
             }
         }
         return true
+    }
+
+    private fun drawOverlay(bitmap: Bitmap, request: Request,
+        project: (InstrumentPosition) -> android.graphics.PointF) {
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun valid(p: InstrumentPosition) = p.latitude.isFinite() && p.longitude.isFinite() &&
+            p.latitude in -85.0..85.0 && p.longitude in -180.0..180.0
+        val path = Path()
+        var previous: InstrumentPosition? = null
+        for (point in request.route) {
+            if (!valid(point)) { previous = null; continue }
+            val pixel = project(point)
+            if (!pixel.x.isFinite() || !pixel.y.isFinite()) { previous = null; continue }
+            if (previous == null || kotlin.math.abs(point.longitude - previous.longitude) > 180.0)
+                path.moveTo(pixel.x, pixel.y)
+            else path.lineTo(pixel.x, pixel.y)
+            previous = point
+        }
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = Color.rgb(24, 44, 65)
+        paint.strokeWidth = 10f
+        canvas.drawPath(path, paint)
+        paint.color = Color.rgb(53, 134, 238)
+        paint.strokeWidth = 6f
+        canvas.drawPath(path, paint)
+        request.position?.takeIf { valid(it) }?.let { position ->
+            val pixel = project(position)
+            if (pixel.x.isFinite() && pixel.y.isFinite()) {
+                canvas.save()
+                canvas.translate(pixel.x, pixel.y)
+                val heading = request.heading?.takeIf { it.isFinite() && it >= 0f && it < 360f }
+                val directional = request.positionReliable && heading != null
+                if (directional) canvas.rotate((heading!!.toDouble() - request.bearing).toFloat())
+                paint.style = Paint.Style.FILL
+                paint.color = Color.WHITE
+                canvas.drawCircle(0f, 0f, 12f, paint)
+                paint.color = if (request.positionReliable) Color.rgb(53, 134, 238) else Color.GRAY
+                if (directional) {
+                    val arrow = Path().apply { moveTo(0f, -15f); lineTo(9f, 9f); lineTo(0f, 5f); lineTo(-9f, 9f); close() }
+                    canvas.drawPath(arrow, paint)
+                } else canvas.drawCircle(0f, 0f, 8f, paint)
+                canvas.restore()
+            }
+        }
     }
 
     /** Invalidates pending callbacks. Use when leaving preview or changing source. */
