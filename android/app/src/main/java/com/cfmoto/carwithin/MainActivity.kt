@@ -146,7 +146,25 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+        private val notificationPermission =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) {
+            // 即使拒絕通知權限，仍允許 GPS 服務運作
+        }
+    
     private fun requestNavigation() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+            return
+        }
+
         if (hasNavigationPermission()) {
             startNavigationService()
         } else {
@@ -567,6 +585,14 @@ class MainActivity : ComponentActivity() {
                 val fix = location
 
                 if (fix != null) {
+
+                    Text(
+                        "最後定位：" +
+                            java.text.SimpleDateFormat(
+                                "HH:mm:ss",
+                                java.util.Locale.getDefault()
+                            ).format(java.util.Date(fix.time))
+                    )
 
                     val speed = if (fix.hasSpeed()) {
                         fix.speed * 3.6f
