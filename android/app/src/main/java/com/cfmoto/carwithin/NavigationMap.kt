@@ -53,6 +53,8 @@ fun NavigationMap(
     var simulatorError by remember { mutableStateOf("") }
     val running by NavigationService.running.collectAsState()
     val nav by NavigationEngine.state.collectAsState()
+    val reroute by NavigationService.rerouting.collectAsState()
+    var manualMessage by remember { mutableStateOf("") }
     val navigationLocked = nav.active || sim.running
 
     var map by remember {
@@ -94,6 +96,7 @@ fun NavigationMap(
 
     fun clearRoute() {
         NavigationSimulator.stop()
+        NavigationService.setNavigationDestination(null)
         NavigationEngine.stop()
         requestId++
         routeJob?.cancel()
@@ -199,6 +202,21 @@ fun NavigationMap(
             }
 
             mapView.onDestroy()
+        }
+    }
+
+    LaunchedEffect(nav, reroute.successfulRequests, mapReady, map) {
+        val latest = NavigationEngine.getCurrentRoute()
+        if (latest != null && (nav.active || nav.arrived) && latest !== route) {
+            route = latest
+            arrivalTime = SimpleDateFormat("HH:mm", Locale.getDefault())
+                .format(Date(System.currentTimeMillis() + (latest.durationSeconds * 1000).toLong()))
+            routeMessage = "導航路線已更新"
+            routeLine?.let { map?.removePolyline(it) }
+            routeLine = null
+            if (mapReady) routeLine = map?.addPolyline(
+                PolylineOptions().addAll(latest.points).color(Color.rgb(35, 105, 235)).width(6f)
+            )
         }
     }
 
@@ -358,8 +376,20 @@ fun NavigationMap(
             style = MaterialTheme.typography.titleMedium)
         if (nav.status != NavigationStatus.IDLE) {
             NavigationLivePanel(nav)
+            if (nav.active && !sim.running) {
+                if (reroute.message.isNotBlank()) Text(reroute.message)
+                if (reroute.requesting) LinearProgressIndicator(Modifier.fillMaxWidth())
+                OutlinedButton(
+                    enabled = nav.gpsReliable && nav.accuracyMeters <= 30f && !reroute.requesting,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        manualMessage = if (NavigationService.requestReroute()) "" else "暫時無法重新規劃，請等待冷卻或有效 GPS"
+                    }
+                ) { Text("手動重新規劃（停車後操作）") }
+                if (manualMessage.isNotBlank()) Text(manualMessage)
+            }
             OutlinedButton(
-                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else NavigationEngine.stop() },
+                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else { NavigationEngine.stop(); NavigationService.setNavigationDestination(null) } },
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (sim.running) "停止模擬" else "結束導航") }
         }
@@ -529,6 +559,8 @@ fun NavigationMap(
                     val selectedRoute = route
                     val fix = location
                     if (selectedRoute != null && fix != null && running && !NavigationSimulator.isRunning) {
+                        NavigationService.setNavigationDestination(destination?.let { LatLng(it.latitude, it.longitude) })
+                        manualMessage = ""
                         NavigationEngine.start(selectedRoute)
                         NavigationEngine.updateLocation(fix)
                         followLocation = true
@@ -608,7 +640,7 @@ private fun NavigationLivePanel(nav: NavigationState) {
                 NavigationStatus.IDLE -> "尚未導航"
                 NavigationStatus.WAITING_GPS -> "等待有效 GPS，導航暫停"
                 NavigationStatus.NAVIGATING -> "導航中"
-                NavigationStatus.OFF_ROUTE -> "已偏離路線，請安全停車後重新規劃"
+                NavigationStatus.OFF_ROUTE -> "已偏離路線，等待重新規劃"
                 NavigationStatus.ARRIVED -> "已抵達目的地"
             }, style = MaterialTheme.typography.titleMedium)
             if (guidance) {
