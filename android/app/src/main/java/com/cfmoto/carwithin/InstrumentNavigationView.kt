@@ -13,13 +13,28 @@ class InstrumentNavigationView(context: Context) : View(context) {
     private val renderer = InstrumentNavigationRenderer()
     private var snapshot: InstrumentNavigationState? = null
     private var map: Bitmap? = null
+    var showSafeArea: Boolean = false
+        set(value) { field = value; invalidate() }
     fun submit(state: InstrumentNavigationState, mapBitmap: Bitmap? = null) {
         // Call on the UI thread. Bitmap must remain valid until replaced.
         snapshot = state; map = mapBitmap; invalidate()
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        snapshot?.let { renderer.draw(canvas, width, height, it, map) }
+        snapshot?.let { state ->
+            renderer.draw(canvas, width, height, state, map)
+            if (showSafeArea && state.previewOnly) {
+                val d = state.profile.display
+                val output = min(width.toFloat() / d.widthPx, height.toFloat() / d.heightPx)
+                val scale = min(d.safeHalfWidth / 230.4, d.safeHalfHeight / 230.4).toFloat() * output
+                val cx = (width - d.widthPx * output) / 2 + d.centerX.toFloat() * output
+                val cy = (height - d.heightPx * output) / 2 + d.centerY.toFloat() * output
+                val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.GREEN; style = Paint.Style.STROKE; strokeWidth = 1.5f }
+                val r = 230.4f * scale
+                if (d.shape == InstrumentShape.CIRCULAR) canvas.drawCircle(cx, cy, r, guide)
+                else canvas.drawRect(cx-r, cy-r, cx+r, cy+r, guide)
+            }
+        }
     }
 }
 
