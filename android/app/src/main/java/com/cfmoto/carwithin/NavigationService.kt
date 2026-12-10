@@ -48,10 +48,16 @@ class NavigationService : Service(), LocationListener {
         private val _voiceEnabled = MutableStateFlow(true)
         val voiceEnabled = _voiceEnabled.asStateFlow()
         fun setVoiceEnabled(enabled: Boolean) {
+            val service = instance ?: return
+            VoicePreferences.save(service, VoicePreferences.state.value.copy(enabled = enabled))
             _voiceEnabled.value = enabled
-            instance?.voice?.setEnabled(enabled)
+            service.voice?.applySettings(VoicePreferences.state.value)
         }
-        fun testVoice(): Boolean = instance?.voice?.testVoice() ?: false
+        fun testVoice(): Boolean {
+            val controller = instance?.voice ?: return false
+            controller.applySettings(VoicePreferences.state.value)
+            return controller.testVoice()
+        }
         private var originalDestination: org.maplibre.android.geometry.LatLng? = null
 
         fun setNavigationDestination(destination: org.maplibre.android.geometry.LatLng?) {
@@ -77,10 +83,14 @@ class NavigationService : Service(), LocationListener {
         try {
             val controller = NavigationVoice(this)
             voice = controller
-            controller.setEnabled(_voiceEnabled.value)
+            VoicePreferences.load(this)
+            controller.applySettings(VoicePreferences.state.value)
             voiceJob = serviceScope.launch {
                 while (isActive) {
                     try {
+                        val settings = VoicePreferences.state.value
+                        controller.applySettings(settings)
+                        _voiceEnabled.value = settings.enabled
                         val simulation = NavigationSimulator.isRunning
                         controller.update(NavigationEngine.state.value,
                             NavigationEngine.getCurrentRoute(),
