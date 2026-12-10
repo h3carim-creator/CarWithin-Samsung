@@ -15,7 +15,7 @@ data class ReroutingState(
 )
 
 /** All public calls must run on the main thread. The service owns this controller. */
-class NavigationRerouter(private val scope: CoroutineScope) {
+class NavigationRerouter(private val scope: CoroutineScope, private val simulation: Boolean = false) {
     private val _state = MutableStateFlow(ReroutingState())
     val state = _state.asStateFlow()
     private var job: Job? = null
@@ -94,7 +94,7 @@ class NavigationRerouter(private val scope: CoroutineScope) {
     fun requestManual(): Boolean {
         val route = observedRoute ?: return false
         val destination = target ?: return false
-        if (NavigationSimulator.isRunning || NavigationEngine.getCurrentRoute() !== route ||
+        if (NavigationSimulator.isRunning != simulation || NavigationEngine.getCurrentRoute() !== route ||
             !NavigationEngine.state.value.active || !NavigationEngine.state.value.gpsReliable || !validFix(latestFix) ||
             job != null || SystemClock.elapsedRealtime() < nextAllowed) return false
         request(route, destination, true)
@@ -109,12 +109,16 @@ class NavigationRerouter(private val scope: CoroutineScope) {
         _state.value = _state.value.copy(requesting = true, message = "正在重新規劃路線…", retryAtElapsedMs = nextAllowed)
         job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
             try {
-                val result = ValhallaRouting.calculateRoute(start.latitude, start.longitude,
+                val result = if (simulation && NavigationSimulator.state.value.rerouteMode != SimulatorRerouteMode.ONLINE) {
+                    delay(1200L)
+                    check(NavigationSimulator.state.value.rerouteMode != SimulatorRerouteMode.FAILURE) { "模擬網路失敗" }
+                    NavigationSimulator.localReroute(start, oldRoute)
+                } else ValhallaRouting.calculateRoute(start.latitude, start.longitude,
                     destination.latitude, destination.longitude)
                 ensureActive()
                 val nav = NavigationEngine.state.value
                 val current = latestFix
-                if (NavigationSimulator.isRunning || token != generation || NavigationEngine.getCurrentRoute() !== oldRoute ||
+                if (NavigationSimulator.isRunning != simulation || token != generation || NavigationEngine.getCurrentRoute() !== oldRoute ||
                     !nav.active || !nav.gpsReliable || !validFix(current) ||
                     (!manual && nav.status != NavigationStatus.OFF_ROUTE)) return@launch
                 // Reject responses whose origin has become too stale while travelling.
@@ -123,8 +127,11 @@ class NavigationRerouter(private val scope: CoroutineScope) {
                 }
                 require(result.points.size >= 2 && result.distanceKm.isFinite() &&
                     result.distanceKm > 0 && result.durationSeconds.isFinite() && result.durationSeconds >= 0)
-                NavigationEngine.start(result)
-                NavigationEngine.updateLocation(current)
+                if (simulation) NavigationSimulator.adoptRoute(result)
+                else {
+                    NavigationEngine.start(result)
+                    NavigationEngine.updateLocation(current)
+                }
                 observedRoute = result
                 offSince = null
                 failures = 0
