@@ -45,9 +45,15 @@ fun NavigationMap(
     val context = LocalContext.current
     val lifecycle = (context as LifecycleOwner).lifecycle
 
-    val location by NavigationService.location.collectAsState()
+    val realLocation by NavigationService.location.collectAsState()
+    val simulatedLocation by NavigationSimulator.location.collectAsState()
+    val sim by NavigationSimulator.state.collectAsState()
+    val location = if (sim.running) simulatedLocation?.takeIf { it.hasAccuracy() && it.accuracy <= 50f } else realLocation
+    var simulatorExpanded by remember { mutableStateOf(NavigationSimulator.isRunning) }
+    var simulatorError by remember { mutableStateOf("") }
     val running by NavigationService.running.collectAsState()
     val nav by NavigationEngine.state.collectAsState()
+    val navigationLocked = nav.active || sim.running
 
     var map by remember {
         mutableStateOf<MapLibreMap?>(null)
@@ -87,6 +93,7 @@ fun NavigationMap(
     var requestId by remember { mutableStateOf(0L) }
 
     fun clearRoute() {
+        NavigationSimulator.stop()
         NavigationEngine.stop()
         requestId++
         routeJob?.cancel()
@@ -144,7 +151,7 @@ fun NavigationMap(
             if (disposed) return@getMapAsync
             map = mapLibreMap
             mapLibreMap.addOnMapLongClickListener { point ->
-                if (!mapReady || NavigationEngine.state.value.active) {
+                if (!mapReady || NavigationEngine.state.value.active || NavigationSimulator.isRunning) {
                     false
                 } else {
                     followLocation = false
@@ -205,7 +212,18 @@ fun NavigationMap(
         }
     }
 
-    LaunchedEffect(location, mapReady, followLocation) {
+    var previousSimulation by remember { mutableStateOf(sim.running) }
+    LaunchedEffect(sim.running) {
+        if (previousSimulation == sim.running) return@LaunchedEffect
+        previousSimulation = sim.running
+        marker?.let { map?.removeMarker(it) }
+        marker = null
+        followLocation = true
+        firstFix = true
+        if (sim.running) simulatorExpanded = true
+    }
+
+    LaunchedEffect(location, mapReady, followLocation, sim.running) {
         val currentMap = map
         val fix = location
 
@@ -227,7 +245,7 @@ fun NavigationMap(
                 marker = currentMap.addMarker(
                     MarkerOptions()
                         .position(position)
-                        .title("目前位置")
+                        .title(if (sim.running) "模擬位置" else "目前位置")
                         .icon(IconFactory.getInstance(context).fromBitmap(gpsMarkerBitmap()))
                 )
             } else {
@@ -265,7 +283,9 @@ fun NavigationMap(
                 destinationMarker = currentMap.addMarker(
                     MarkerOptions().position(point).title(place.name)
                 )
-                currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(point, 16.0))
+                if (!NavigationSimulator.isRunning && !NavigationEngine.state.value.active) {
+                    currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(point, 16.0))
+                }
             }
         }
     }
@@ -284,12 +304,12 @@ fun NavigationMap(
             onValueChange = { query = it },
             label = { Text("搜尋地名、地址或商店") },
             singleLine = true,
-            enabled = !searching && !nav.active,
+            enabled = !searching && !navigationLocked,
             modifier = Modifier.fillMaxWidth()
         )
 
         Button(
-            enabled = !nav.active && !searching && query.trim().length >= 2 && mapReady,
+            enabled = !navigationLocked && !searching && query.trim().length >= 2 && mapReady,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val keyword = query.trim()
@@ -319,7 +339,7 @@ fun NavigationMap(
 
         results.forEach { place ->
             Column(
-                Modifier.fillMaxWidth().clickable(enabled = !nav.active) {
+                Modifier.fillMaxWidth().clickable(enabled = !navigationLocked) {
                     followLocation = false
                     clearRoute()
                     destination = place
@@ -334,15 +354,17 @@ fun NavigationMap(
             HorizontalDivider()
         }
 
+        if (sim.running) Text("【模擬導航】非真實行駛", color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.titleMedium)
         if (nav.status != NavigationStatus.IDLE) {
             NavigationLivePanel(nav)
             OutlinedButton(
-                onClick = { NavigationEngine.stop() },
+                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else NavigationEngine.stop() },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("結束導航") }
+            ) { Text(if (sim.running) "停止模擬" else "結束導航") }
         }
 
-        Text(if (nav.active) "導航中，結束導航後可更換目的地" else "長按地圖可設定目的地", style = MaterialTheme.typography.bodySmall)
+        Text(if (navigationLocked) "導航中，結束導航後可更換目的地" else "長按地圖可設定目的地", style = MaterialTheme.typography.bodySmall)
 
         AndroidView(
             factory = { mapView },
@@ -354,6 +376,7 @@ fun NavigationMap(
         Text(
             text = when {
                 !mapReady -> "正在載入地圖..."
+                sim.running -> if (location == null) "模擬 GPS 無訊號" else "模擬 GPS 定位（非真實位置）"
                 location != null -> "GPS 已定位"
                 running -> "正在搜尋 GPS 訊號..."
                 else -> "請先啟動獨立 GPS"
@@ -400,7 +423,7 @@ fun NavigationMap(
                 enabled = location != null && mapReady,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("我的位置")
+                Text(if (sim.running) "模擬位置" else "我的位置")
             }
         }
 
@@ -409,11 +432,12 @@ fun NavigationMap(
             Text(place.displayName, style = MaterialTheme.typography.bodySmall)
             Text(String.format(Locale.US, "座標：%.6f, %.6f", place.latitude, place.longitude))
             OutlinedButton(
+                enabled = !sim.running,
                 onClick = { clearRoute(); destination = null },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("清除目的地") }
             Button(
-                enabled = !nav.active && mapReady && running && location != null && !routing,
+                enabled = !navigationLocked && mapReady && running && location != null && !routing,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val fix = location
@@ -490,20 +514,21 @@ fun NavigationMap(
             }
             if (routing || route != null || routeMessage.isNotBlank()) {
                 OutlinedButton(
+                    enabled = !sim.running,
                     onClick = { clearRoute() },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (routing) "取消規劃" else "清除路線") }
             }
         }
 
-        if (route != null && !routing && nav.status == NavigationStatus.IDLE) {
+        if (route != null && !routing && !sim.running && nav.status == NavigationStatus.IDLE) {
             Button(
                 enabled = running && location != null && mapReady,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val selectedRoute = route
                     val fix = location
-                    if (selectedRoute != null && fix != null && running) {
+                    if (selectedRoute != null && fix != null && running && !NavigationSimulator.isRunning) {
                         NavigationEngine.start(selectedRoute)
                         NavigationEngine.updateLocation(fix)
                         followLocation = true
@@ -514,9 +539,36 @@ fun NavigationMap(
         }
         if (destination == null && route != null) {
             OutlinedButton(
-                onClick = { clearRoute() },
+                enabled = !sim.running,
+                    onClick = { clearRoute() },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("清除路線") }
+        }
+
+        OutlinedButton(
+            onClick = { simulatorExpanded = !simulatorExpanded },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (simulatorExpanded) "收合模擬控制面板" else "展開模擬控制面板（測試用）") }
+        if (simulatorExpanded) {
+            SimulatorPanel(sim, route != null && !routing && running && mapReady &&
+                nav.status == NavigationStatus.IDLE && !searching,
+                onStart = {
+                    simulatorError = ""
+                    val selected = route
+                    if (selected != null && !NavigationSimulator.isRunning &&
+                        NavigationService.running.value && NavigationEngine.state.value.status == NavigationStatus.IDLE) {
+                        try {
+                            NavigationSimulator.start(selected)
+                            if (!NavigationSimulator.isRunning) simulatorError = "無法啟動模擬：路線無效"
+                            followLocation = true
+                            firstFix = true
+                        } catch (e: Exception) {
+                            NavigationSimulator.stop()
+                            simulatorError = "模擬啟動失敗：${e.message ?: "未知錯誤"}"
+                        }
+                    }
+                })
+            if (simulatorError.isNotBlank()) Text(simulatorError, color = MaterialTheme.colorScheme.error)
         }
 
         Text(
@@ -543,11 +595,11 @@ private fun NavigationLivePanel(nav: NavigationState) {
     val reliable = nav.gpsReliable && nav.status != NavigationStatus.WAITING_GPS
     val guidance = reliable && nav.status == NavigationStatus.NAVIGATING
     val arrow = when (nav.maneuverType) {
-        10 -> "↑"
-        11, 12, 13 -> "↱"
-        14 -> "↷"
-        15 -> "↶"
-        16, 17, 18 -> "↰"
+        1, 8, 17, 22 -> "↑"
+        2, 9, 10, 11, 18, 20, 23 -> "↱"
+        3, 14, 15, 16, 19, 21, 24 -> "↰"
+        12 -> "↷"
+        13 -> "↶"
         else -> ""
     }
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -589,3 +641,65 @@ private fun NavigationLivePanel(nav: NavigationState) {
 private fun navDistance(meters: Double): String =
     if (meters >= 1000.0) String.format(Locale.US, "%.2f km", meters / 1000.0)
     else String.format(Locale.US, "%.0f m", meters)
+
+
+@Composable
+private fun SimulatorPanel(sim: SimulatorState, canStart: Boolean, onStart: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Navigation Simulator · 測試模式", style = MaterialTheme.typography.titleMedium)
+            Text("僅供停車或室內測試，不可用於實際道路導航。")
+            Text("模擬速度：${sim.speedKmh} km/h")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(30, 60, 90, 110).forEach { speed ->
+                    FilterChip(selected = sim.speedKmh == speed,
+                        onClick = { NavigationSimulator.setSpeed(speed) },
+                        label = { Text(speed.toString()) }, enabled = !sim.finished)
+                }
+            }
+            Text("時間倍率設定：${sim.timeMultiplier}×")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1, 5, 10, 20).forEach { rate ->
+                    FilterChip(selected = sim.timeMultiplier == rate,
+                        onClick = { NavigationSimulator.setTimeMultiplier(rate) },
+                        label = { Text("${rate}×") }, enabled = !sim.finished)
+                }
+            }
+            if (sim.running) {
+                Text(when {
+                    sim.finished -> "模擬已抵達目的地"
+                    sim.mode == SimulatorMode.GPS_LOST -> "模擬 GPS 中斷"
+                    sim.mode == SimulatorMode.GPS_DRIFT -> "模擬 GPS 漂移"
+                    sim.mode == SimulatorMode.OFF_ROUTE -> "模擬偏離路線"
+                    sim.paused -> "模擬已暫停"
+                    else -> "模擬行駛中"
+                })
+                Text(String.format(Locale.US, "模擬路線進度：%.1f%%", sim.progressPercent))
+                LinearProgressIndicator(progress = (sim.progressPercent / 100.0).toFloat().coerceIn(0f, 1f),
+                    modifier = Modifier.fillMaxWidth())
+                Text("模擬行駛距離：${navDistance(sim.traveledMeters)} / ${navDistance(sim.totalMeters)}")
+                listOf(
+                    listOf(SimulatorMode.NORMAL to "正常路線", SimulatorMode.OFF_ROUTE to "偏離路線"),
+                    listOf(SimulatorMode.GPS_DRIFT to "GPS 漂移", SimulatorMode.GPS_LOST to "GPS 中斷")
+                ).forEach { modes ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        modes.forEach { (mode, label) ->
+                            FilterChip(selected = sim.mode == mode, enabled = !sim.finished,
+                                onClick = { NavigationSimulator.setMode(mode) },
+                                label = { Text(label) }, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                OutlinedButton(enabled = !sim.finished, modifier = Modifier.fillMaxWidth(),
+                    onClick = { if (sim.paused) NavigationSimulator.resume() else NavigationSimulator.pause() }) {
+                    Text(if (sim.paused) "繼續模擬" else "暫停模擬")
+                }
+                Button(onClick = { NavigationSimulator.stop() }, modifier = Modifier.fillMaxWidth()) { Text("停止模擬") }
+            } else {
+                Button(enabled = canStart, onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("開始模擬") }
+                if (!canStart) Text("請先啟動 GPS、完成路線規劃並結束真實導航。")
+            }
+            Text("加速倍率受定位更新及路線匹配限制；ETA 為道路行駛估算。", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
