@@ -9,6 +9,13 @@ import android.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import org.maplibre.android.annotations.Polyline
+import org.maplibre.android.annotations.PolylineOptions
+import org.maplibre.android.geometry.LatLngBounds
+import java.text.SimpleDateFormat
+import java.util.Date
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import org.maplibre.android.annotations.IconFactory
 import java.util.Locale
@@ -70,6 +77,26 @@ fun NavigationMap(
         mutableStateOf(true)
     }
 
+    var route by remember { mutableStateOf<MotorcycleRoute?>(null) }
+    var routeLine by remember { mutableStateOf<Polyline?>(null) }
+    var routing by remember { mutableStateOf(false) }
+    var routeMessage by remember { mutableStateOf("") }
+    var arrivalTime by remember { mutableStateOf("") }
+    var routeJob by remember { mutableStateOf<Job?>(null) }
+    var requestId by remember { mutableStateOf(0L) }
+
+    fun clearRoute() {
+        requestId++
+        routeJob?.cancel()
+        routeJob = null
+        routing = false
+        route = null
+        routeMessage = ""
+        arrivalTime = ""
+        routeLine?.let { map?.removePolyline(it) }
+        routeLine = null
+    }
+
     val mapView = remember {
         MapLibre.getInstance(context)
 
@@ -119,6 +146,7 @@ fun NavigationMap(
                     false
                 } else {
                     followLocation = false
+                    clearRoute()
                     destination = SearchPlace(
                         name = "地圖選點",
                         displayName = String.format(Locale.US, "%.6f, %.6f", point.latitude, point.longitude),
@@ -281,6 +309,7 @@ fun NavigationMap(
             Column(
                 Modifier.fillMaxWidth().clickable {
                     followLocation = false
+                    clearRoute()
                     destination = place
                     results = emptyList()
                     searchMessage = ""
@@ -360,9 +389,91 @@ fun NavigationMap(
             Text(place.displayName, style = MaterialTheme.typography.bodySmall)
             Text(String.format(Locale.US, "座標：%.6f, %.6f", place.latitude, place.longitude))
             OutlinedButton(
-                onClick = { destination = null },
+                onClick = { clearRoute(); destination = null },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("清除目的地") }
+            Button(
+                enabled = mapReady && running && location != null && !routing,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val fix = location
+                    if (fix != null) {
+                        clearRoute()
+                        val id = requestId
+                        followLocation = false
+                        routing = true
+                        routeMessage = "正在規劃摩托車路線..."
+                        routeJob = scope.launch {
+                            try {
+                                val calculated = ValhallaRouting.calculateRoute(
+                                    fix.latitude, fix.longitude,
+                                    place.latitude, place.longitude
+                                )
+                                if (id == requestId) {
+                                    val currentMap = map ?: error("地圖尚未就緒")
+                                    routeLine = currentMap.addPolyline(
+                                        PolylineOptions()
+                                            .addAll(calculated.points)
+                                            .color(Color.rgb(35, 105, 235))
+                                            .width(6f)
+                                    )
+                                    route = calculated
+                                    arrivalTime = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                        .format(Date(System.currentTimeMillis() +
+                                            (calculated.durationSeconds * 1000).toLong()))
+                                    followLocation = false
+                                    routeMessage = "路線規劃成功"
+                                    val points = calculated.points + listOf(
+                                        LatLng(fix.latitude, fix.longitude),
+                                        LatLng(place.latitude, place.longitude)
+                                    )
+                                    if (points.distinct().size >= 2 && mapView.width > 0 && mapView.height > 0) {
+                                        try {
+                                            val bounds = LatLngBounds.Builder().includes(points).build()
+                                            val padding = (24 * context.resources.displayMetrics.density).toInt()
+                                                .coerceAtMost(minOf(mapView.width, mapView.height) / 4)
+                                            currentMap.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, padding))
+                                        } catch (_: IllegalArgumentException) {
+                                            currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(points.first(), 15.0))
+                                        }
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (id == requestId) {
+                                    routeLine?.let { map?.removePolyline(it) }
+                                    routeLine = null
+                                    route = null
+                                    arrivalTime = ""
+                                    routeMessage = "路線規劃失敗：${e.message ?: "請檢查網路"}"
+                                }
+                            } finally {
+                                if (id == requestId) routing = false
+                            }
+                        }
+                    }
+                }
+            ) { Text(if (routing) "規劃中..." else "規劃摩托車路線") }
+            if (location == null || !running) {
+                Text("請先啟動 GPS 並等待定位", style = MaterialTheme.typography.bodySmall)
+            }
+            if (routing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (routeMessage.isNotBlank()) Text(routeMessage)
+            route?.let { currentRoute ->
+                val minutes = ceil(currentRoute.durationSeconds / 60.0).toLong()
+                Text("Motorcycle · Balanced", style = MaterialTheme.typography.titleSmall)
+                Text(String.format(Locale.US, "總距離：%.2f km", currentRoute.distanceKm))
+                Text("預計行駛時間：${minutes / 60} 小時 ${minutes % 60} 分鐘")
+                Text("預計抵達時間：$arrivalTime（規劃時估算）")
+                Text("已取得 ${currentRoute.maneuvers.size} 項路線指示", style = MaterialTheme.typography.bodySmall)
+            }
+            if (routing || route != null || routeMessage.isNotBlank()) {
+                OutlinedButton(
+                    onClick = { clearRoute() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (routing) "取消規劃" else "清除路線") }
+            }
         }
 
         Text(
