@@ -460,6 +460,8 @@ fun NavigationMap(
             }
         }
 
+        NavigationVoicePanel()
+
         destination?.let { place ->
             Text("已選擇目的地：${place.name}", style = MaterialTheme.typography.titleMedium)
             Text(place.displayName, style = MaterialTheme.typography.bodySmall)
