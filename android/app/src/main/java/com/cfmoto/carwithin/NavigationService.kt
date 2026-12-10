@@ -19,8 +19,10 @@ import android.os.Looper
 import android.os.Handler
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import java.util.Locale
 
 class NavigationService : Service(), LocationListener {
@@ -38,6 +40,28 @@ class NavigationService : Service(), LocationListener {
 
         private val _status = MutableStateFlow("GPS 尚未啟動")
         val status = _status.asStateFlow()
+        private val _rerouting = MutableStateFlow(ReroutingState())
+        val rerouting = _rerouting.asStateFlow()
+        private var instance: NavigationService? = null
+
+        // UI calls on main thread.
+        fun requestReroute(): Boolean {
+            val service = instance ?: return false
+            if (!_running.value || NavigationSimulator.isRunning) return false
+            service.tickRerouter()
+            return service.rerouter.requestManual()
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val rerouter = NavigationRerouter(serviceScope)
+
+    private fun tickRerouter() {
+        val route = NavigationEngine.getCurrentRoute()
+        val enabled = _running.value && providerEnabled && !NavigationSimulator.isRunning
+        rerouter.tick(_location.value, route?.takeIf { it.points.isNotEmpty() }?.let {
+            rerouter.destinationFor(it)
+        }, enabled)
     }
 
     private lateinit var locationManager: LocationManager
@@ -57,6 +81,7 @@ class NavigationService : Service(), LocationListener {
                 _status.value = "GPS 訊號逾時，等待重新定位"
                 if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
             }
+            tickRerouter()
             publishNotification()
             handler.postDelayed(this, 1000L)
         }
@@ -64,9 +89,12 @@ class NavigationService : Service(), LocationListener {
 
     private fun publishNotification() {
         val nav = NavigationEngine.state.value
-        val guidance = when (nav.status) {
+        val reroute = rerouter.state.value
+        val guidance = if (!NavigationSimulator.isRunning && nav.active && reroute.requesting) {
+            "正在重新規劃摩托車路線…"
+        } else when (nav.status) {
             NavigationStatus.WAITING_GPS -> "導航暫停：等待有效 GPS"
-            NavigationStatus.OFF_ROUTE -> "已偏離路線"
+            NavigationStatus.OFF_ROUTE -> if (!NavigationSimulator.isRunning && reroute.message.startsWith("重新規劃失敗")) "重新規劃失敗，保留原路線並等待重試" else "已偏離路線"
             NavigationStatus.ARRIVED -> "已抵達目的地"
             NavigationStatus.NAVIGATING -> String.format(
                 Locale.US, "%s | 剩餘 %.1f km",
@@ -97,6 +125,11 @@ class NavigationService : Service(), LocationListener {
 
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(channel)
+        instance = this
+        serviceScope.launch {
+            rerouter.state.collect { _rerouting.value = it }
+        }
+
     }
 
     override fun onStartCommand(
@@ -184,6 +217,7 @@ class NavigationService : Service(), LocationListener {
             _location.value = null
             _status.value = "GPS 精度不足或定位已過期"
             if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
+            tickRerouter()
             publishNotification()
             return
         }
@@ -207,6 +241,7 @@ class NavigationService : Service(), LocationListener {
 
         _status.value = message
 
+        tickRerouter()
         publishNotification()
 
         Log.d(TAG, message)
@@ -218,6 +253,7 @@ class NavigationService : Service(), LocationListener {
         lastValidFixNanos = 0L
         waitingSinceNanos = SystemClock.elapsedRealtimeNanos()
         _status.value = "GPS 已開啟，等待定位"
+        tickRerouter()
         publishNotification()
     }
 
@@ -228,6 +264,7 @@ class NavigationService : Service(), LocationListener {
         _location.value = null
         _status.value = "GPS 已關閉"
         if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
+        tickRerouter()
         publishNotification()
     }
 
@@ -254,6 +291,10 @@ class NavigationService : Service(), LocationListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
+        if (instance === this) instance = null
+        rerouter.reset()
+        serviceScope.cancel()
+        _rerouting.value = ReroutingState()
         providerEnabled = false
         NavigationSimulator.stop()
         NavigationEngine.stop()
