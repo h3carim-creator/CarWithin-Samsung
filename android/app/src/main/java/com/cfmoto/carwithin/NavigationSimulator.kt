@@ -80,6 +80,7 @@ object NavigationSimulator {
 
     fun start(newRoute: MotorcycleRoute) {
 
+        check(NavigationService.running.value) { "請先啟動獨立 GPS" }
         require(newRoute.points.size >= 2)
 
         stop()
@@ -117,6 +118,8 @@ object NavigationSimulator {
 
         val previous = _state.value
 
+        NavigationEngine.start(newRoute)
+
         _state.value = SimulatorState(
             running = true,
             speedKmh = previous.speedKmh,
@@ -124,8 +127,6 @@ object NavigationSimulator {
             totalMeters = totalDistance,
             position = newRoute.points.first()
         )
-
-        NavigationEngine.start(newRoute)
 
         simulationJob = scope.launch {
 
@@ -135,7 +136,7 @@ object NavigationSimulator {
 
     fun pause() {
 
-        if (!isRunning) return
+        if (!isRunning || _state.value.finished) return
 
         _state.value = _state.value.copy(
             paused = true
@@ -144,7 +145,7 @@ object NavigationSimulator {
 
     fun resume() {
 
-        if (!isRunning) return
+        if (!isRunning || _state.value.finished) return
 
         _state.value = _state.value.copy(
             paused = false
@@ -208,7 +209,7 @@ object NavigationSimulator {
 
     fun setMode(mode: SimulatorMode) {
 
-        if (!isRunning) return
+        if (!isRunning || _state.value.finished) return
 
         _state.value = _state.value.copy(
             mode = mode
@@ -282,12 +283,13 @@ object NavigationSimulator {
                 // Limit each position jump to keep
                 // route matching within safe bounds.
 
+                val previousDistance = traveledDistance
                 traveledDistance =
                     (traveledDistance +
                         distanceStep.coerceAtMost(25.0))
                         .coerceAtMost(totalDistance)
 
-                simulatedTime += simulatedDelta
+                simulatedTime += (traveledDistance - previousDistance) / speedMetersPerSecond
             }
 
             val routePosition =
