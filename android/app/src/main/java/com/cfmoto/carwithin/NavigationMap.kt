@@ -47,6 +47,7 @@ fun NavigationMap(
 
     val location by NavigationService.location.collectAsState()
     val running by NavigationService.running.collectAsState()
+    val nav by NavigationEngine.state.collectAsState()
 
     var map by remember {
         mutableStateOf<MapLibreMap?>(null)
@@ -77,7 +78,7 @@ fun NavigationMap(
         mutableStateOf(true)
     }
 
-    var route by remember { mutableStateOf<MotorcycleRoute?>(null) }
+    var route by remember { mutableStateOf<MotorcycleRoute?>(NavigationEngine.getCurrentRoute()) }
     var routeLine by remember { mutableStateOf<Polyline?>(null) }
     var routing by remember { mutableStateOf(false) }
     var routeMessage by remember { mutableStateOf("") }
@@ -86,6 +87,7 @@ fun NavigationMap(
     var requestId by remember { mutableStateOf(0L) }
 
     fun clearRoute() {
+        NavigationEngine.stop()
         requestId++
         routeJob?.cancel()
         routeJob = null
@@ -142,7 +144,7 @@ fun NavigationMap(
             if (disposed) return@getMapAsync
             map = mapLibreMap
             mapLibreMap.addOnMapLongClickListener { point ->
-                if (!mapReady) {
+                if (!mapReady || NavigationEngine.state.value.active) {
                     false
                 } else {
                     followLocation = false
@@ -190,6 +192,16 @@ fun NavigationMap(
             }
 
             mapView.onDestroy()
+        }
+    }
+
+    LaunchedEffect(mapReady, map) {
+        val restored = route
+        if (mapReady && restored != null && routeLine == null) {
+            routeLine = map?.addPolyline(
+                PolylineOptions().addAll(restored.points)
+                    .color(Color.rgb(35, 105, 235)).width(6f)
+            )
         }
     }
 
@@ -272,12 +284,12 @@ fun NavigationMap(
             onValueChange = { query = it },
             label = { Text("搜尋地名、地址或商店") },
             singleLine = true,
-            enabled = !searching,
+            enabled = !searching && !nav.active,
             modifier = Modifier.fillMaxWidth()
         )
 
         Button(
-            enabled = !searching && query.trim().length >= 2 && mapReady,
+            enabled = !nav.active && !searching && query.trim().length >= 2 && mapReady,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 val keyword = query.trim()
@@ -307,7 +319,7 @@ fun NavigationMap(
 
         results.forEach { place ->
             Column(
-                Modifier.fillMaxWidth().clickable {
+                Modifier.fillMaxWidth().clickable(enabled = !nav.active) {
                     followLocation = false
                     clearRoute()
                     destination = place
@@ -322,7 +334,15 @@ fun NavigationMap(
             HorizontalDivider()
         }
 
-        Text("長按地圖可設定目的地", style = MaterialTheme.typography.bodySmall)
+        if (nav.status != NavigationStatus.IDLE) {
+            NavigationLivePanel(nav)
+            OutlinedButton(
+                onClick = { NavigationEngine.stop() },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("結束導航") }
+        }
+
+        Text(if (nav.active) "導航中，結束導航後可更換目的地" else "長按地圖可設定目的地", style = MaterialTheme.typography.bodySmall)
 
         AndroidView(
             factory = { mapView },
@@ -393,7 +413,7 @@ fun NavigationMap(
                 modifier = Modifier.fillMaxWidth()
             ) { Text("清除目的地") }
             Button(
-                enabled = mapReady && running && location != null && !routing,
+                enabled = !nav.active && mapReady && running && location != null && !routing,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val fix = location
@@ -476,6 +496,29 @@ fun NavigationMap(
             }
         }
 
+        if (route != null && !routing && nav.status == NavigationStatus.IDLE) {
+            Button(
+                enabled = running && location != null && mapReady,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val selectedRoute = route
+                    val fix = location
+                    if (selectedRoute != null && fix != null && running) {
+                        NavigationEngine.start(selectedRoute)
+                        NavigationEngine.updateLocation(fix)
+                        followLocation = true
+                        firstFix = true
+                    }
+                }
+            ) { Text("開始導航") }
+        }
+        if (destination == null && route != null) {
+            OutlinedButton(
+                onClick = { clearRoute() },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("清除路線") }
+        }
+
         Text(
             text = "OpenFreeMap | © OpenMapTiles | © OpenStreetMap contributors",
             style = MaterialTheme.typography.labelSmall
@@ -494,3 +537,55 @@ private fun gpsMarkerBitmap(): Bitmap {
     canvas.drawCircle(24f, 24f, 15f, paint)
     return bitmap
 }
+
+@Composable
+private fun NavigationLivePanel(nav: NavigationState) {
+    val reliable = nav.gpsReliable && nav.status != NavigationStatus.WAITING_GPS
+    val guidance = reliable && nav.status == NavigationStatus.NAVIGATING
+    val arrow = when (nav.maneuverType) {
+        10 -> "↑"
+        11, 12, 13 -> "↱"
+        14 -> "↷"
+        15 -> "↶"
+        16, 17, 18 -> "↰"
+        else -> ""
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(when (nav.status) {
+                NavigationStatus.IDLE -> "尚未導航"
+                NavigationStatus.WAITING_GPS -> "等待有效 GPS，導航暫停"
+                NavigationStatus.NAVIGATING -> "導航中"
+                NavigationStatus.OFF_ROUTE -> "已偏離路線，請安全停車後重新規劃"
+                NavigationStatus.ARRIVED -> "已抵達目的地"
+            }, style = MaterialTheme.typography.titleMedium)
+            if (guidance) {
+                Text("$arrow ${navDistance(nav.distanceToNextTurnMeters)}",
+                    style = MaterialTheme.typography.headlineSmall)
+                Text(nav.instruction)
+                if (nav.streetName.isNotBlank()) Text(nav.streetName)
+            }
+            Text("目前速度：" + if (reliable && !nav.arrived)
+                String.format(Locale.US, "%.0f km/h", nav.speedKmh) else "—")
+            Text("剩餘距離：${navDistance(nav.remainingDistanceMeters)}")
+            val minutes = ceil(nav.remainingTimeSeconds / 60.0).toLong()
+            Text("剩餘時間：${minutes / 60} 小時 ${minutes % 60} 分鐘")
+            val eta = if (guidance || nav.arrived)
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nav.etaMillis))
+                else "—"
+            Text("預計抵達：$eta")
+            if (!guidance && !nav.arrived) Text("剩餘距離及時間為最後估算值")
+            Text(String.format(Locale.US, "導航進度：%.1f%%", nav.progressPercent))
+            LinearProgressIndicator(
+                progress = (nav.progressPercent / 100.0).toFloat().coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(if (reliable) String.format(Locale.US, "GPS 精度：%.1f m", nav.accuracyMeters)
+                else "GPS 資料不可用")
+        }
+    }
+}
+
+private fun navDistance(meters: Double): String =
+    if (meters >= 1000.0) String.format(Locale.US, "%.2f km", meters / 1000.0)
+    else String.format(Locale.US, "%.0f m", meters)
