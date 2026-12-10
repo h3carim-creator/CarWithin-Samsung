@@ -125,6 +125,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val navigationPermissions =
+        registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) {
+            if (hasNavigationPermission()) {
+                startNavigationService()
+            } else {
+                android.widget.Toast.makeText(
+                    this,
+                    "請允許精確定位權限",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+    private fun hasNavigationPermission(): Boolean {
+        return checkSelfPermission(
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNavigation() {
+        if (hasNavigationPermission()) {
+            startNavigationService()
+        } else {
+            navigationPermissions.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    private fun startNavigationService() {
+        try {
+            startForegroundService(
+                Intent(this, NavigationService::class.java)
+            )
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(
+                this,
+                "GPS 啟動失敗：${e.message}",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun stopNavigationService() {
+        stopService(
+            Intent(this, NavigationService::class.java)
+        )
+    }
+
+
     private fun requestScreenCapture() {
         val manager = getSystemService(MediaProjectionManager::class.java)
         screenCaptureRequest.launch(manager.createScreenCaptureIntent())
@@ -451,6 +506,8 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+                NavigationPanel()
+                
         Group("输出") {
             Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title, enabled = false)
             Rule()
@@ -473,6 +530,122 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    
+    @Composable
+    private fun NavigationPanel() {
+
+        val running by NavigationService.running.collectAsState()
+        val location by NavigationService.location.collectAsState()
+        val status by NavigationService.status.collectAsState()
+
+        Group("Malaysia Navigation") {
+
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+
+                Text(
+                    "獨立 GPS 導航",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (running) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+
+                HorizontalDivider()
+
+                val fix = location
+
+                if (fix != null) {
+
+                    val speed = if (fix.hasSpeed()) {
+                        fix.speed * 3.6f
+                    } else {
+                        0f
+                    }
+
+                    Text(
+                        "目前速度：%.1f km/h".format(speed),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    Text(
+                        "定位精度：%.1f m".format(fix.accuracy)
+                    )
+
+                    Text(
+                        "緯度：%.6f".format(fix.latitude)
+                    )
+
+                    Text(
+                        "經度：%.6f".format(fix.longitude)
+                    )
+
+                    if (fix.hasAltitude()) {
+                        Text(
+                            "海拔：%.1f m".format(fix.altitude)
+                        )
+                    }
+
+                    if (fix.hasBearing()) {
+                        Text(
+                            "移動方向：%.1f°".format(fix.bearing)
+                        )
+                    }
+
+                } else {
+
+                    Text(
+                        if (running) {
+                            "等待 GPS 定位訊號..."
+                        } else {
+                            "尚未啟動 GPS"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Button(
+                    onClick = { requestNavigation() },
+                    enabled = !running,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("啟動獨立 GPS")
+                }
+
+                Button(
+                    onClick = { stopNavigationService() },
+                    enabled = running,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("停止 GPS")
+                }
+
+                Text(
+                    "使用手機原生 GPS，不依賴 Google Maps。此階段僅測試背景定位，尚未加入地圖及路線規劃。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
 
     /** 一键复制日志到剪贴板：后台抓取，主线程提示，方便直接粘贴发我排查。 */
     private fun copyLogs(service: ProjectionService) {
