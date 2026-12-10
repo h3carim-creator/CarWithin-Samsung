@@ -16,6 +16,8 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +41,44 @@ class NavigationService : Service(), LocationListener {
     }
 
     private lateinit var locationManager: LocationManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastValidFixNanos = 0L
+    private var waitingSinceNanos = 0L
+    private var lastNotification = ""
+    private var providerEnabled = false
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!_running.value) return
+            val now = SystemClock.elapsedRealtimeNanos()
+            val reference = if (lastValidFixNanos > 0L) lastValidFixNanos else waitingSinceNanos
+            if (providerEnabled && now - reference >= 10_000_000_000L) {
+                _location.value = null
+                _status.value = "GPS 訊號逾時，等待重新定位"
+                NavigationEngine.onLocationUnavailable()
+            }
+            publishNotification()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun publishNotification() {
+        val nav = NavigationEngine.state.value
+        val message = when (nav.status) {
+            NavigationStatus.WAITING_GPS -> "導航暫停：等待有效 GPS"
+            NavigationStatus.OFF_ROUTE -> "已偏離路線"
+            NavigationStatus.ARRIVED -> "已抵達目的地"
+            NavigationStatus.NAVIGATING -> String.format(
+                Locale.US, "%s | 剩餘 %.1f km",
+                nav.instruction, nav.remainingDistanceMeters / 1000.0
+            )
+            NavigationStatus.IDLE -> _status.value
+        }
+        if (message == lastNotification) return
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, createNotification(message))
+        lastNotification = message
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -120,7 +160,12 @@ class NavigationService : Service(), LocationListener {
             Looper.getMainLooper()
         )
 
+        providerEnabled = true
+        lastValidFixNanos = 0L
+        waitingSinceNanos = SystemClock.elapsedRealtimeNanos()
         _running.value = true
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, 1000L)
         _status.value = "正在搜尋 GPS 訊號"
 
         Log.d(TAG, "GPS service started")
@@ -128,7 +173,21 @@ class NavigationService : Service(), LocationListener {
 
     override fun onLocationChanged(location: Location) {
 
+        if (!_running.value || !providerEnabled) return
+        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+        if (age < 0L || age > 10_000_000_000L ||
+            !location.hasAccuracy() || !location.accuracy.isFinite() ||
+            location.accuracy < 0f || location.accuracy > 50f) {
+            _location.value = null
+            _status.value = "GPS 精度不足或定位已過期"
+            NavigationEngine.onLocationUnavailable()
+            publishNotification()
+            return
+        }
+        if (location.elapsedRealtimeNanos <= lastValidFixNanos) return
+        lastValidFixNanos = location.elapsedRealtimeNanos
         _location.value = location
+        NavigationEngine.updateLocation(location)
 
         val speed = if (location.hasSpeed()) {
             location.speed * 3.6f
@@ -145,28 +204,28 @@ class NavigationService : Service(), LocationListener {
 
         _status.value = message
 
-        getSystemService(NotificationManager::class.java)
-            .notify(
-                NOTIFICATION_ID,
-                createNotification(message)
-            )
+        publishNotification()
 
         Log.d(TAG, message)
     }
 
     override fun onProviderEnabled(provider: String) {
+        if (provider != LocationManager.GPS_PROVIDER || !_running.value) return
+        providerEnabled = true
+        lastValidFixNanos = 0L
+        waitingSinceNanos = SystemClock.elapsedRealtimeNanos()
         _status.value = "GPS 已開啟，等待定位"
+        publishNotification()
     }
 
     override fun onProviderDisabled(provider: String) {
+        if (provider != LocationManager.GPS_PROVIDER || !_running.value) return
+        providerEnabled = false
+        lastValidFixNanos = 0L
         _location.value = null
         _status.value = "GPS 已關閉"
-
-        getSystemService(NotificationManager::class.java)
-            .notify(
-                NOTIFICATION_ID,
-                createNotification("GPS 已關閉")
-            )
+        NavigationEngine.onLocationUnavailable()
+        publishNotification()
     }
 
     private fun createNotification(message: String): Notification {
@@ -182,6 +241,7 @@ class NavigationService : Service(), LocationListener {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("CarWithin Navigation")
             .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(openApp)
             .setOngoing(true)
@@ -190,6 +250,9 @@ class NavigationService : Service(), LocationListener {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(watchdog)
+        providerEnabled = false
+        NavigationEngine.stop()
 
         if (::locationManager.isInitialized) {
             locationManager.removeUpdates(this)
@@ -199,7 +262,10 @@ class NavigationService : Service(), LocationListener {
         _location.value = null
 
         if (_status.value.startsWith("GPS 已定位") ||
-            _status.value == "正在搜尋 GPS 訊號"
+            _status.value == "正在搜尋 GPS 訊號" ||
+            _status.value.startsWith("GPS 訊號逾時") ||
+            _status.value.startsWith("GPS 精度不足") ||
+            _status.value == "GPS 已開啟，等待定位"
         ) {
             _status.value = "GPS 已停止"
         }
