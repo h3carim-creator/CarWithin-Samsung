@@ -55,7 +55,7 @@ class NavigationService : Service(), LocationListener {
             if (providerEnabled && now - reference >= 10_000_000_000L) {
                 _location.value = null
                 _status.value = "GPS 訊號逾時，等待重新定位"
-                NavigationEngine.onLocationUnavailable()
+                if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
             }
             publishNotification()
             handler.postDelayed(this, 1000L)
@@ -64,7 +64,7 @@ class NavigationService : Service(), LocationListener {
 
     private fun publishNotification() {
         val nav = NavigationEngine.state.value
-        val message = when (nav.status) {
+        val guidance = when (nav.status) {
             NavigationStatus.WAITING_GPS -> "導航暫停：等待有效 GPS"
             NavigationStatus.OFF_ROUTE -> "已偏離路線"
             NavigationStatus.ARRIVED -> "已抵達目的地"
@@ -74,6 +74,7 @@ class NavigationService : Service(), LocationListener {
             )
             NavigationStatus.IDLE -> _status.value
         }
+        val message = if (NavigationSimulator.isRunning) "【模擬】$guidance" else guidance
         if (message == lastNotification) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, createNotification(message))
@@ -126,9 +127,11 @@ class NavigationService : Service(), LocationListener {
                 startForeground(NOTIFICATION_ID, notification)
             }
 
+            lastNotification = ""
             if (!_running.value) {
                 startGps()
             }
+            if (_running.value) publishNotification()
 
         } catch (e: Exception) {
             _status.value = "GPS 啟動失敗：${e.message}"
@@ -180,14 +183,14 @@ class NavigationService : Service(), LocationListener {
             location.accuracy < 0f || location.accuracy > 50f) {
             _location.value = null
             _status.value = "GPS 精度不足或定位已過期"
-            NavigationEngine.onLocationUnavailable()
+            if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
             publishNotification()
             return
         }
         if (location.elapsedRealtimeNanos <= lastValidFixNanos) return
         lastValidFixNanos = location.elapsedRealtimeNanos
         _location.value = location
-        NavigationEngine.updateLocation(location)
+        if (!NavigationSimulator.isRunning) NavigationEngine.updateLocation(location)
 
         val speed = if (location.hasSpeed()) {
             location.speed * 3.6f
@@ -224,7 +227,7 @@ class NavigationService : Service(), LocationListener {
         lastValidFixNanos = 0L
         _location.value = null
         _status.value = "GPS 已關閉"
-        NavigationEngine.onLocationUnavailable()
+        if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
         publishNotification()
     }
 
@@ -252,6 +255,7 @@ class NavigationService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
         providerEnabled = false
+        NavigationSimulator.stop()
         NavigationEngine.stop()
 
         if (::locationManager.isInitialized) {
