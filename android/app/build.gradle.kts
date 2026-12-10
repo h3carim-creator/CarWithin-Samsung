@@ -57,6 +57,9 @@ android {
 }
 
 dependencies {
+    // MapLibre Native Android
+    implementation("org.maplibre.gl:android-sdk:11.13.5")
+
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
