@@ -1,0 +1,83 @@
+package com.cfmoto.carwithin
+
+import android.os.SystemClock
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import org.maplibre.android.geometry.LatLng
+
+/** Isolated synthetic preview. Never writes to NavigationEngine or ProjectionService. */
+@Composable
+fun InstrumentPreviewPanel(onSettings: () -> Unit) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val settings by InstrumentPreferences.state.collectAsState()
+    LaunchedEffect(context) { InstrumentPreferences.initialize(context) }
+    var speed by rememberSaveable { mutableStateOf(78f) }
+    var rpm by rememberSaveable { mutableStateOf(4800f) }
+    var fuel by rememberSaveable { mutableStateOf(100f) }
+    var gear by rememberSaveable { mutableStateOf(5) }
+    var limit by rememberSaveable { mutableStateOf(8000) }
+    var unknown by rememberSaveable { mutableStateOf(false) }
+    var status by rememberSaveable { mutableStateOf("NAVIGATING") }
+    var music by rememberSaveable { mutableStateOf("NONE") }
+    var next by rememberSaveable { mutableStateOf(true) }
+    var turn by rememberSaveable { mutableStateOf(15) }
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
+    val profile = settings.profile.copy(id = "preview_${settings.profile.id}", previewOnly = true,
+        tachometer = if (unknown) VehicleTachometerProfile() else VehicleTachometerProfile(maxRpm = limit, redlineRpm = limit * 85 / 100))
+    fun <T> sample(value: T): TelemetrySample<T>? = if (unknown) null else TelemetrySample(value, now, TelemetrySource.SIMULATION)
+    val telemetry = VehicleTelemetry(profile.id, speedKmh = sample(speed.toDouble()), rpm = sample(rpm.toInt()),
+        gear = sample(if (gear == 0) VehicleGear(VehicleGearKind.NEUTRAL) else VehicleGear(VehicleGearKind.FORWARD, gear)), fuelPercent = sample(fuel.toDouble()))
+    val points = listOf(LatLng(1.85, 102.93), LatLng(1.852, 102.93), LatLng(1.852, 102.931))
+    val route = MotorcycleRoute(points, 28.5, 1680.0, listOf(
+        RouteManeuver(turn, "Turn", "Turn", listOf("Jalan Maju"), if (next) 0.08 else 1.0, 10.0, 0, 1),
+        RouteManeuver(10, "Turn right", "Turn right", listOf("Jalan Example"), 1.0, 60.0, 1, 2)))
+    val nav = NavigationState(status = when(status) {
+        "GPS LOST" -> NavigationStatus.WAITING_GPS
+        "ARRIVED" -> NavigationStatus.ARRIVED
+        "IDLE" -> NavigationStatus.IDLE
+        "OFF ROUTE", "REROUTING", "REROUTE FAILED" -> NavigationStatus.OFF_ROUTE
+        else -> NavigationStatus.NAVIGATING
+    }, active = status != "IDLE" && status != "ARRIVED", instruction = "Turn", streetName = "Jalan Maju",
+        maneuverType = turn, maneuverIndex = 0, distanceToNextTurnMeters = 250.0, remainingDistanceMeters = 28500.0,
+        etaMillis = System.currentTimeMillis() + 1680000, currentPosition = points.first(), bearing = 0f,
+        gpsReliable = status != "GPS LOST", offRoute = status in listOf("OFF ROUTE", "REROUTING", "REROUTE FAILED"), arrived = status == "ARRIVED")
+    val media = settings.filterMedia(if (music == "NONE") null else InstrumentMedia("Dreams", InstrumentPlayback.valueOf(music), now))
+    val snapshot = InstrumentStateFactory.build(profile, TelemetryMode.PREVIEW, telemetry, nav, route,
+        InstrumentRouteSource.SIMULATION, now, System.currentTimeMillis(), settings.theme,
+        configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES,
+        media, status == "REROUTING", status == "REROUTE FAILED")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
+        Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
+        AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot); it.showSafeArea = settings.showSafeArea },
+            modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
+        Text("Map not connected. No vehicle or GPS data is used.")
+        Row { Checkbox(unknown, { unknown = it }); Text("Unknown vehicle data / RPM scale", Modifier.padding(top = 12.dp)) }
+        PreviewChoice("RPM scale", listOf("6000", "8000", "10000", "12000", "16000"), limit.toString()) { limit = it.toInt(); rpm = rpm.coerceAtMost(limit.toFloat()) }
+        Text("Vehicle speed: ${speed.toInt()} km/h"); Slider(speed, { speed = it }, valueRange = 0f..180f)
+        Text("RPM: ${rpm.toInt()}"); Slider(rpm, { rpm = it }, valueRange = 0f..limit.toFloat())
+        Text("Fuel: ${fuel.toInt()}%"); Slider(fuel, { fuel = it.toInt().toFloat() }, valueRange = 0f..100f, steps = 99)
+        PreviewChoice("Gear", (0..(profile.maxGear ?: 6)).map { if(it==0) "N" else it.toString() }, if(gear==0) "N" else gear.toString()) { gear = if(it=="N") 0 else it.toInt() }
+        PreviewChoice("Navigation", listOf("NAVIGATING", "OFF ROUTE", "REROUTING", "REROUTE FAILED", "GPS LOST", "ARRIVED", "IDLE"), status) { status = it }
+        PreviewChoice("Turn", listOf("8", "10", "15"), turn.toString()) { turn = it.toInt() }
+        Row { Checkbox(next, { next = it }); Text("Show THEN", Modifier.padding(top = 12.dp)) }
+        PreviewChoice("Music", listOf("NONE", "PLAYING", "PAUSED"), music) { music = it }
+    }
+}
+
+@Composable private fun PreviewChoice(label: String, options: List<String>, value: String, select: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box { OutlinedButton(onClick = { expanded = true }) { Text("$label: $value") }
+        DropdownMenu(expanded, { expanded = false }) { options.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { select(option); expanded = false }) } }
+    }
+}
