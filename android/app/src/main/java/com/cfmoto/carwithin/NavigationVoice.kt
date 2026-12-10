@@ -36,6 +36,26 @@ class NavigationVoice(context: Context) {
     private var maneuver = -1
     private var announced = 0
     private var lastTurnAt = -10000L
+    private var straightAnchor: Double? = null
+    private var previewedIndex = -1
+    private var guidanceIndex = -1
+    private var lastGuidanceAt = -10000L
+
+    private fun resetGuidance() {
+        straightAnchor = null; previewedIndex = -1; guidanceIndex = -1
+        announced = 0; lastTurnAt = -10000L; lastGuidanceAt = -10000L
+    }
+
+    // Valhalla Continue (8) only: retain stays, merges, ramps and name changes.
+    private fun plainContinue(m: RouteManeuver): Boolean = m.type == 8 &&
+        m.instruction.trim().startsWith("Continue", ignoreCase = true) &&
+        !Regex("\\b(left|right|exit|fork|merge|lane|ramp|roundabout|keep|bear)\\b", RegexOption.IGNORE_CASE).containsMatchIn(m.instruction)
+    private fun eventKey(m: RouteManeuver): String =
+        if (m.type in 18..19 || m.type in 26..27 || m.instruction.contains("roundabout", true) || m.instruction.contains("exit", true)) "exit" else "turn"
+    private fun clean(m: RouteManeuver): String = m.instruction.trim().removePrefix("TEST ONLY: ").trimEnd('.', ' ')
+    private fun lower(text: String) = text.replaceFirstChar { it.lowercase(Locale.ENGLISH) }
+    private fun metersText(m: Double): String = if (m >= 1000) "${String.format(Locale.US, "%.1f", m / 1000)} kilometres" else "${((m / 10).roundToInt() * 10).coerceAtLeast(10)} meters"
+
     private var previousSimulation = false
     private var hadFix = false
     private var lostFix = false
@@ -141,14 +161,14 @@ class NavigationVoice(context: Context) {
             val endedSimulation = previousSimulation && !simulation && previous != NavigationStatus.IDLE
             silence(); previous = NavigationStatus.IDLE; previousRoute = null
             previousReroute = ReroutingState(); maneuver = -1; announced = 0
-            hadFix = false; lostFix = false; previousSimulation = simulation
+            resetGuidance(); hadFix = false; lostFix = false; previousSimulation = simulation
             if (endedSimulation && nav.status == NavigationStatus.IDLE) { event("end", "Simulation ended."); return }
         }
         val old = previous
         val oldReroute = previousReroute
         val routeChanged = route !== previousRoute
         previous = nav.status; previousRoute = route; previousReroute = reroute
-        if (routeChanged) { silence(); maneuver = -1; announced = 0; lastTurnAt = -10000L }
+        if (routeChanged) { silence(); maneuver = -1; resetGuidance() }
         if (nav.status == NavigationStatus.IDLE) {
             if (old != NavigationStatus.IDLE) { silence(); event("end", "Navigation ended.") }
             hadFix = false; lostFix = false; return
@@ -160,7 +180,7 @@ class NavigationVoice(context: Context) {
         if (!nav.active) return
         if (old == NavigationStatus.IDLE) { event("start", if (simulation) "Simulation started." else "Navigation started."); return }
         if (!nav.gpsReliable || nav.status == NavigationStatus.WAITING_GPS) {
-            if (hadFix && !lostFix) { lostFix = true; silence(); event("gps", "GPS signal lost.") }
+            if (hadFix && !lostFix) { lostFix = true; previewedIndex = -1; silence(); event("gps", "GPS signal lost.") }
             return
         }
         hadFix = true
@@ -172,13 +192,31 @@ class NavigationVoice(context: Context) {
             event("failure", "Unable to recalculate route."); return
         }
         if (nav.status == NavigationStatus.OFF_ROUTE) {
-            if (old != NavigationStatus.OFF_ROUTE) { silence(); event("off", "You are off route.") }
+            if (old != NavigationStatus.OFF_ROUTE) { previewedIndex = -1; silence(); event("off", "You are off route.") }
             return
         }
         if (reroute.requesting || nav.status != NavigationStatus.NAVIGATING) return
-        if (maneuver != nav.maneuverIndex) { maneuver = nav.maneuverIndex; announced = 0; if (speakingTurn) silence() }
-        val distance = nav.distanceToNextTurnMeters
-        if (!distance.isFinite() || distance < 0 || nav.instruction.isBlank()) return
+        val steps = route?.maneuvers ?: return
+        val raw = nav.maneuverIndex
+        if (raw !in steps.indices) return
+        var index = raw
+        var distance = nav.distanceToNextTurnMeters
+        if (!distance.isFinite() || distance < 0) return
+        // Look through ordinary continuation steps using along-route leg lengths.
+        while (index < steps.lastIndex && plainContinue(steps[index])) {
+            val length = steps[index].distanceKm * 1000.0
+            if (!length.isFinite() || length < 0) return
+            distance += length
+            index++
+        }
+        val step = steps[index]
+        if (guidanceIndex != index) {
+            guidanceIndex = index; announced = if (previewedIndex == index) 1 else 0
+            if (speakingTurn) silence()
+            if (previewedIndex != index) previewedIndex = -1
+        }
+        val now = SystemClock.elapsedRealtime()
+        val prefix = if (simulation) "Simulation. " else ""
         val limits = when {
             nav.speedKmh <= 40 -> intArrayOf(200, 80, 20)
             nav.speedKmh <= 70 -> intArrayOf(400, 150, 40)
@@ -186,16 +224,45 @@ class NavigationVoice(context: Context) {
             else -> intArrayOf(1000, 500, 100)
         }
         val stage = when { distance <= limits[2] -> 3; distance <= limits[1] -> 2; distance <= limits[0] -> 1; else -> 0 }
-        val special = nav.instruction.contains("roundabout", true) || nav.instruction.contains("exit", true)
-        if ((if (special) "exit" else "turn") !in settings.events) return
-        if (settings.detail == "minimal" && stage != 3) return
-        val now = SystemClock.elapsedRealtime()
-        if (stage <= announced || now - lastTurnAt < (if (settings.detail == "detailed") 1500L else 2500L) || currentId != null) return
-        val instruction = nav.instruction.trim().removePrefix("TEST ONLY: ")
-        val meters = ((distance / 10).roundToInt() * 10).coerceAtLeast(10)
-        val prefix = if (simulation) "Simulation. " else ""
-        val phrase = if (stage == 3) instruction else "In $meters meters, ${instruction.replaceFirstChar { it.lowercase(Locale.ENGLISH) }}"
-        if (speak(prefix + phrase, turn = true)) { announced = stage; lastTurnAt = now }
+        val remaining = nav.remainingDistanceMeters
+        if (straightAnchor == null && remaining.isFinite()) straightAnchor = remaining
+        val interval = if (settings.detail == "detailed") 5000.0 else 10000.0
+        if (stage == 0 && settings.detail != "minimal" && "turn" in settings.events &&
+            remaining.isFinite() && (straightAnchor ?: remaining) - remaining >= interval &&
+            currentId == null && now - lastGuidanceAt >= 8000L) {
+            if (speak(prefix + "Continue for ${metersText(distance)} to the next instruction.", turn = true)) {
+                straightAnchor = remaining; lastGuidanceAt = now
+            }
+            return
+        }
+        if (step.type in 1..6 || plainContinue(step) || eventKey(step) !in settings.events) return
+        if (stage == 0 || stage <= announced || (settings.detail == "minimal" && stage != 3)) return
+        if (settings.detail != "detailed" && stage == 2 && announced >= 1) return
+        if (stage != 3 && (now - lastGuidanceAt < 8000L || currentId != null)) return
+        // Never interrupt a status warning with a turn reminder.
+        if (currentId != null && !speakingTurn) return
+        val instruction = clean(step)
+        if (instruction.isBlank()) return
+        var phrase = "In ${metersText(distance)}, ${lower(instruction)}"
+        if (stage == 3 && distance <= 10) phrase = instruction
+        var combined = -1
+        if (stage != 3 && index < steps.lastIndex && previewedIndex != index) {
+            val next = steps[index + 1]
+            val gap = step.distanceKm * 1000.0
+            val speed = nav.speedKmh.coerceAtLeast(20.0)
+            val cap = when { speed <= 40 -> 100; speed <= 70 -> 200; speed <= 100 -> 300; else -> 400 }
+            // Only ordinary turns; do not combine ambiguous exits or roundabouts.
+            if (step.type in 9..16 && next.type in 9..16 && eventKey(next) in settings.events &&
+                gap.isFinite() && gap > 0 && gap <= cap && gap / (speed / 3.6) <= 15 && clean(next).isNotBlank()) {
+                phrase += ", then after ${metersText(gap)}, ${lower(clean(next))}"
+                combined = index + 1
+            }
+        }
+        if (speak(prefix + phrase + ".", turn = true)) {
+            announced = stage; lastTurnAt = now; lastGuidanceAt = now
+            straightAnchor = remaining
+            if (combined >= 0) previewedIndex = combined
+        }
     }
 
     fun close() {
