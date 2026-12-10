@@ -210,15 +210,15 @@ class MainActivity : ComponentActivity() {
         setContent { CarWithinTheme { Interface() } }
     }
 
-    private enum class Page { HOME, SETTINGS, ABOUT, FULLSCREEN, MARGINS }
+    private enum class Page { HOME, SETTINGS, ABOUT, FULLSCREEN, MARGINS, INSTRUMENT_PREVIEW, INSTRUMENT_SETTINGS }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         fun depth(destination: Page) = when (destination) {
             Page.HOME -> 0
-            Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.MARGINS -> 2
+            Page.SETTINGS, Page.FULLSCREEN, Page.INSTRUMENT_PREVIEW -> 1
+            Page.ABOUT, Page.MARGINS, Page.INSTRUMENT_SETTINGS -> 2
         }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
@@ -226,6 +226,7 @@ class MainActivity : ComponentActivity() {
         fun back() {
             page = when (page) {
                 Page.ABOUT, Page.MARGINS -> Page.SETTINGS
+                Page.INSTRUMENT_SETTINGS -> Page.INSTRUMENT_PREVIEW
                 else -> Page.HOME
             }
         }
@@ -253,6 +254,8 @@ class MainActivity : ComponentActivity() {
                             Page.ABOUT -> "关于"
                             Page.FULLSCREEN -> "CarLife"
                             Page.MARGINS -> "Car+ 画面调节"
+                            Page.INSTRUMENT_PREVIEW -> "Instrument Preview"
+                            Page.INSTRUMENT_SETTINGS -> "Instrument Settings"
                         }
                         Text(
                             title,
@@ -294,6 +297,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         when (visiblePage) {
                             Page.HOME -> {
+                                Button(onClick = { page = Page.INSTRUMENT_PREVIEW }, modifier = Modifier.fillMaxWidth()) { Text("Instrument Preview") }
                                 if (service == null) Text("正在启动投屏服务…")
                                 else Home(service, state, { page = Page.FULLSCREEN }, visiblePage == page, ::requestScreenCapture)
                             }
@@ -462,6 +466,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            Page.INSTRUMENT_PREVIEW -> InstrumentPreviewPanel(onSettings = { page = Page.INSTRUMENT_SETTINGS })
+                            Page.INSTRUMENT_SETTINGS -> InstrumentSettingsPanel()
                             Page.FULLSCREEN -> Unit
                             Page.MARGINS -> if (service != null) Margins(service, state)
                         }
