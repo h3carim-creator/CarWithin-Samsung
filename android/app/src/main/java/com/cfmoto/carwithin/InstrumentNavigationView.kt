@@ -118,7 +118,20 @@ class InstrumentNavigationRenderer {
         fill(fc); p.style=Paint.Style.STROKE; p.strokeWidth=1.7f
         c.drawRoundRect(382f,117f,395f,135f,2f,2f,p); c.drawRect(385f,120f,392f,126f,p)
         val hose=Path(); hose.moveTo(395f,122f); hose.lineTo(399f,122f); hose.lineTo(399f,132f); hose.quadTo(404f,139f,404f,130f); hose.lineTo(404f,121f); hose.lineTo(401f,117f); c.drawPath(hose,p); p.style=Paint.Style.FILL
-        text(c,fuel?.let{"${floor(it).toInt()}%"}?:"—%",391f,164f,32f,fc,88f,true)
+        // Match gear numeral size and weight; keep the percent unit smaller.
+        val fuelNumber = fuel?.let { floor(it).toInt().toString() } ?: "—"
+        fill(fc)
+        p.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        p.textAlign = Paint.Align.LEFT
+        p.textSize = 32f
+        val numberWidth = p.measureText(fuelNumber)
+        p.textSize = 14f
+        val unitWidth = p.measureText("%")
+        val fuelLeft = 391f - (numberWidth + 2f + unitWidth) / 2f
+        p.textSize = 32f
+        c.drawText(fuelNumber, fuelLeft, 164f, p)
+        p.textSize = 14f
+        c.drawText("%", fuelLeft + numberWidth + 2f, 164f, p)
         line(c,136f,172f,170f,172f,gold); line(c,374f,172f,408f,172f,if(low)red else gold)
         val bottom=if(s.expandMap)407f else 383f
         c.save(); c.clipRect(0f,178f,544f,bottom)
