@@ -53,7 +53,9 @@ fun NavigationMap(
     var simulatorError by remember { mutableStateOf("") }
     val running by NavigationService.running.collectAsState()
     val nav by NavigationEngine.state.collectAsState()
-    val reroute by NavigationService.rerouting.collectAsState()
+    val realReroute by NavigationService.rerouting.collectAsState()
+    val simReroute by NavigationSimulator.rerouting.collectAsState()
+    val reroute = if (sim.running) simReroute else realReroute
     var manualMessage by remember { mutableStateOf("") }
     val navigationLocked = nav.active || sim.running
 
@@ -234,6 +236,7 @@ fun NavigationMap(
     LaunchedEffect(sim.running) {
         if (previousSimulation == sim.running) return@LaunchedEffect
         previousSimulation = sim.running
+        if (!sim.running) clearRoute()
         marker?.let { map?.removeMarker(it) }
         marker = null
         followLocation = true
@@ -376,14 +379,14 @@ fun NavigationMap(
             style = MaterialTheme.typography.titleMedium)
         if (nav.status != NavigationStatus.IDLE) {
             NavigationLivePanel(nav)
-            if (nav.active && !sim.running) {
+            if (nav.active && (!sim.running || sim.rerouteMode != SimulatorRerouteMode.OFF)) {
                 if (reroute.message.isNotBlank()) Text(reroute.message)
                 if (reroute.requesting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 OutlinedButton(
                     enabled = nav.gpsReliable && nav.accuracyMeters <= 30f && !reroute.requesting,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        manualMessage = if (NavigationService.requestReroute()) "" else "暫時無法重新規劃，請等待冷卻或有效 GPS"
+                        manualMessage = if (if (sim.running) NavigationSimulator.requestReroute() else NavigationService.requestReroute()) "" else "暫時無法重新規劃，請等待冷卻或有效 GPS"
                     }
                 ) { Text("手動重新規劃（停車後操作）") }
                 if (manualMessage.isNotBlank()) Text(manualMessage)
@@ -590,7 +593,7 @@ fun NavigationMap(
                     if (selected != null && !NavigationSimulator.isRunning &&
                         NavigationService.running.value && NavigationEngine.state.value.status == NavigationStatus.IDLE) {
                         try {
-                            NavigationSimulator.start(selected)
+                            NavigationSimulator.start(selected, destination?.let { LatLng(it.latitude, it.longitude) } ?: selected.points.last())
                             if (!NavigationSimulator.isRunning) simulatorError = "無法啟動模擬：路線無效"
                             followLocation = true
                             firstFix = true
@@ -681,6 +684,12 @@ private fun SimulatorPanel(sim: SimulatorState, canStart: Boolean, onStart: () -
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Navigation Simulator · 測試模式", style = MaterialTheme.typography.titleMedium)
             Text("僅供停車或室內測試，不可用於實際道路導航。")
+            Text("重新規劃測試模式（啟動前選擇）")
+            listOf(SimulatorRerouteMode.OFF to "關閉（原測試）", SimulatorRerouteMode.LOCAL to "本地假路線", SimulatorRerouteMode.ONLINE to "真實 API（傳送模擬座標）", SimulatorRerouteMode.FAILURE to "模擬網路失敗").forEach { (mode, label) ->
+                FilterChip(selected = sim.rerouteMode == mode, enabled = !sim.running,
+                    onClick = { NavigationSimulator.setRerouteMode(mode) }, label = { Text(label) })
+            }
+            Text("本地假路線不代表真實道路，僅供測試。")
             Text("模擬速度：${sim.speedKmh} km/h")
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(30, 60, 90, 110).forEach { speed ->
