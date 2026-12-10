@@ -96,7 +96,7 @@ fun NavigationMap(
 
             mapLibreMap.setStyle(
                 Style.Builder().fromUri(
-                    "https://demotiles.maplibre.org/style.json"
+"https://tiles.openfreemap.org/styles/liberty"
                 )
             ) {
                 mapLibreMap.moveCamera(
@@ -238,7 +238,7 @@ fun NavigationMap(
         }
 
         Text(
-            text = "© OpenStreetMap contributors | MapLibre",
+text = "OpenFreeMap | © OpenMapTiles | © OpenStreetMap contributors",
             style = MaterialTheme.typography.labelSmall
         )
     }
