@@ -13,13 +13,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import org.maplibre.android.geometry.LatLng
 
-/** Isolated synthetic preview. Never writes to NavigationEngine or ProjectionService. */
+/** Read-only simulation preview. Never writes to NavigationEngine or ProjectionService. */
 @Composable
 fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val settings by InstrumentPreferences.state.collectAsState()
     LaunchedEffect(context) { InstrumentPreferences.initialize(context) }
+    var liveSimulation by rememberSaveable { mutableStateOf(false) }
+    val engineState by NavigationEngine.state.collectAsState()
+    val simulatorState by NavigationSimulator.state.collectAsState()
+    val rerouteState by NavigationSimulator.rerouting.collectAsState()
     var speed by rememberSaveable { mutableStateOf(78f) }
     var rpm by rememberSaveable { mutableStateOf(4800f) }
     var fuel by rememberSaveable { mutableStateOf(100f) }
@@ -52,25 +56,34 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         etaMillis = System.currentTimeMillis() + 1680000, currentPosition = points.first(), bearing = 0f,
         gpsReliable = status != "GPS LOST", offRoute = status in listOf("OFF ROUTE", "REROUTING", "REROUTE FAILED"), arrived = status == "ARRIVED")
     val media = settings.filterMedia(if (music == "NONE") null else InstrumentMedia("Dreams", InstrumentPlayback.valueOf(music), now))
-    val snapshot = InstrumentStateFactory.build(profile, TelemetryMode.PREVIEW, telemetry, nav, route,
+    // Only accept the running simulator. Never infer REAL provenance from its absence.
+    val liveAvailable = simulatorState.running && NavigationSimulator.isRunning
+    val selectedNav = if (!liveSimulation) nav else if (liveAvailable) engineState else NavigationState()
+    val selectedRoute = if (!liveSimulation) route else if (liveAvailable) NavigationEngine.getCurrentRoute() else null
+    val snapshot = InstrumentStateFactory.build(profile, TelemetryMode.PREVIEW, telemetry, selectedNav, selectedRoute,
         InstrumentRouteSource.SIMULATION, now, System.currentTimeMillis(), settings.theme,
         configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES,
-        media, status == "REROUTING", status == "REROUTE FAILED")
+        media,
+        if (liveSimulation) liveAvailable && rerouteState.requesting else status == "REROUTING",
+        if (liveSimulation) liveAvailable && rerouteState.message.startsWith("重新規劃失敗") else status == "REROUTE FAILED")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
         AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot); it.showSafeArea = settings.showSafeArea },
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
-        Text("Map not connected. No vehicle or GPS data is used.")
+        PreviewChoice("Navigation source", listOf("STATIC", "LIVE SIMULATION"), if (liveSimulation) "LIVE SIMULATION" else "STATIC") { liveSimulation = it == "LIVE SIMULATION" }
+        Text(if (!liveSimulation) "Static navigation scenario. Map not connected." else if (liveAvailable) "Following NavigationSimulator / NavigationEngine. Vehicle values remain synthetic." else "No active simulation. Start a route simulation on the home map first.")
         Row { Checkbox(unknown, { unknown = it }); Text("Unknown vehicle data / RPM scale", Modifier.padding(top = 12.dp)) }
         PreviewChoice("RPM scale", listOf("6000", "8000", "10000", "12000", "16000"), limit.toString()) { limit = it.toInt(); rpm = rpm.coerceAtMost(limit.toFloat()) }
         Text("Vehicle speed: ${speed.toInt()} km/h"); Slider(speed, { speed = it }, valueRange = 0f..180f)
         Text("RPM: ${rpm.toInt()}"); Slider(rpm, { rpm = it }, valueRange = 0f..limit.toFloat())
         Text("Fuel: ${fuel.toInt()}%"); Slider(fuel, { fuel = it.toInt().toFloat() }, valueRange = 0f..100f, steps = 99)
         PreviewChoice("Gear", (0..(profile.maxGear ?: 6)).map { if(it==0) "N" else it.toString() }, if(gear==0) "N" else gear.toString()) { gear = if(it=="N") 0 else it.toInt() }
+        if (!liveSimulation) {
         PreviewChoice("Navigation", listOf("NAVIGATING", "OFF ROUTE", "REROUTING", "REROUTE FAILED", "GPS LOST", "ARRIVED", "IDLE"), status) { status = it }
         PreviewChoice("Turn", listOf("8", "10", "15"), turn.toString()) { turn = it.toInt() }
         Row { Checkbox(next, { next = it }); Text("Show THEN", Modifier.padding(top = 12.dp)) }
+        }
         PreviewChoice("Music", listOf("NONE", "PLAYING", "PAUSED"), music) { music = it }
     }
 }
