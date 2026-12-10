@@ -216,7 +216,7 @@ class NavigationVoice(context: Context) {
             if (previewedIndex != index) previewedIndex = -1
         }
         val now = SystemClock.elapsedRealtime()
-        val prefix = if (simulation) "Simulation. " else ""
+        val prefix = ""
         val limits = when {
             nav.speedKmh <= 40 -> intArrayOf(200, 80, 20)
             nav.speedKmh <= 70 -> intArrayOf(400, 150, 40)
