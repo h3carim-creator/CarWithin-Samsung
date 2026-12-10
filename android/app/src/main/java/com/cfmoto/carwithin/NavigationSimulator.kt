@@ -10,6 +10,8 @@ import org.maplibre.android.geometry.LatLng
 import kotlin.math.*
 import kotlin.random.Random
 
+enum class SimulatorRerouteMode { OFF, LOCAL, ONLINE, FAILURE }
+
 enum class SimulatorMode {
     NORMAL,
     OFF_ROUTE,
@@ -28,7 +30,8 @@ data class SimulatorState(
     val simulatedSeconds: Double = 0.0,
     val mode: SimulatorMode = SimulatorMode.NORMAL,
     val position: LatLng? = null,
-    val finished: Boolean = false
+    val finished: Boolean = false,
+    val rerouteMode: SimulatorRerouteMode = SimulatorRerouteMode.LOCAL
 )
 
 object NavigationSimulator {
@@ -56,7 +59,35 @@ object NavigationSimulator {
     val isRunning: Boolean
         get() = _state.value.running
 
-    private var simulationJob: Job? = null
+    private val rerouter = NavigationRerouter(scope, simulation = true)
+    val rerouting = rerouter.state
+    private var destination: LatLng? = null
+    fun setRerouteMode(mode: SimulatorRerouteMode) {
+        if (isRunning) return
+        _state.value = _state.value.copy(rerouteMode = mode)
+    }
+    fun requestReroute(): Boolean = isRunning && _state.value.rerouteMode != SimulatorRerouteMode.OFF && rerouter.requestManual()
+    fun localReroute(fix: Location, old: MotorcycleRoute): MotorcycleRoute {
+        val points = listOf(LatLng(fix.latitude, fix.longitude), old.points.last())
+        val km = distanceBetween(points.first(), points.last()) / 1000.0
+        val seconds = km / 60.0 * 3600.0
+        return MotorcycleRoute(points, km, seconds, listOf(
+            RouteManeuver(1, "TEST ONLY: continue", "", emptyList(), km, seconds, 0, 1),
+            RouteManeuver(4, "TEST ONLY: arrive", "", emptyList(), 0.0, 0.0, 1, 1)))
+    }
+    fun adoptRoute(newRoute: MotorcycleRoute) {
+        check(isRunning)
+        val distances = DoubleArray(newRoute.points.size)
+        for (i in 1 until distances.size) distances[i] = distances[i-1] + distanceBetween(newRoute.points[i-1], newRoute.points[i])
+        require(distances.last().isFinite() && distances.last() > 0)
+        NavigationEngine.start(newRoute)
+        route = newRoute
+        cumulativeDistances = distances
+        totalDistance = distances.last()
+        traveledDistance = 0.0
+        _state.value = _state.value.copy(mode = SimulatorMode.NORMAL, progressPercent = 0.0,
+            traveledMeters = 0.0, totalMeters = totalDistance, position = newRoute.points.first())
+    }
 
     private var route: MotorcycleRoute? = null
 
@@ -78,7 +109,7 @@ object NavigationSimulator {
 
     // Call public control methods on the main thread.
 
-    fun start(newRoute: MotorcycleRoute) {
+    fun start(newRoute: MotorcycleRoute, target: LatLng = newRoute.points.last()) {
 
         check(NavigationService.running.value) { "請先啟動獨立 GPS" }
         require(newRoute.points.size >= 2)
@@ -86,6 +117,7 @@ object NavigationSimulator {
         stop()
 
         route = newRoute
+        destination = target
 
         cumulativeDistances =
             DoubleArray(newRoute.points.size)
@@ -124,6 +156,7 @@ object NavigationSimulator {
             running = true,
             speedKmh = previous.speedKmh,
             timeMultiplier = previous.timeMultiplier,
+            rerouteMode = previous.rerouteMode,
             totalMeters = totalDistance,
             position = newRoute.points.first()
         )
@@ -155,6 +188,8 @@ object NavigationSimulator {
     fun stop() {
 
         val wasRunning = isRunning
+        rerouter.reset()
+        destination = null
 
         simulationJob?.cancel()
 
@@ -184,7 +219,8 @@ object NavigationSimulator {
 
         _state.value = SimulatorState(
             speedKmh = previous.speedKmh,
-            timeMultiplier = previous.timeMultiplier
+            timeMultiplier = previous.timeMultiplier,
+            rerouteMode = previous.rerouteMode
         )
     }
 
@@ -399,6 +435,8 @@ object NavigationSimulator {
                 }
             }
 
+            rerouter.tick(if (current.mode == SimulatorMode.GPS_LOST || current.mode == SimulatorMode.GPS_DRIFT) null else _location.value,
+                destination, current.rerouteMode != SimulatorRerouteMode.OFF)
             val progress =
                 if (totalDistance > 0.0) {
 
@@ -437,6 +475,7 @@ object NavigationSimulator {
                     progressPercent = 100.0
                 )
 
+                rerouter.reset()
                 // Keep simulation mode active until
                 // the user explicitly presses Stop.
 
