@@ -94,12 +94,12 @@ class NavigationService : Service(), LocationListener {
 
     private fun publishNotification() {
         val nav = NavigationEngine.state.value
-        val reroute = rerouter.state.value
-        val guidance = if (!NavigationSimulator.isRunning && nav.active && reroute.requesting) {
+        val reroute = if (NavigationSimulator.isRunning) NavigationSimulator.rerouting.value else rerouter.state.value
+        val guidance = if (nav.active && reroute.requesting) {
             "正在重新規劃摩托車路線…"
         } else when (nav.status) {
             NavigationStatus.WAITING_GPS -> "導航暫停：等待有效 GPS"
-            NavigationStatus.OFF_ROUTE -> if (!NavigationSimulator.isRunning && reroute.message.startsWith("重新規劃失敗")) "重新規劃失敗，保留原路線並等待重試" else "已偏離路線"
+            NavigationStatus.OFF_ROUTE -> if (reroute.message.startsWith("重新規劃失敗")) "重新規劃失敗，保留原路線並等待重試" else "已偏離路線"
             NavigationStatus.ARRIVED -> "已抵達目的地"
             NavigationStatus.NAVIGATING -> String.format(
                 Locale.US, "%s | 剩餘 %.1f km",
