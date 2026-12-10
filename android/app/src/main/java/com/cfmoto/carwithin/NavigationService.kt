@@ -43,6 +43,11 @@ class NavigationService : Service(), LocationListener {
         private val _rerouting = MutableStateFlow(ReroutingState())
         val rerouting = _rerouting.asStateFlow()
         private var instance: NavigationService? = null
+        private var originalDestination: org.maplibre.android.geometry.LatLng? = null
+
+        fun setNavigationDestination(destination: org.maplibre.android.geometry.LatLng?) {
+            originalDestination = destination
+        }
 
         // UI calls on main thread.
         fun requestReroute(): Boolean {
@@ -60,7 +65,7 @@ class NavigationService : Service(), LocationListener {
         val route = NavigationEngine.getCurrentRoute()
         val enabled = _running.value && providerEnabled && !NavigationSimulator.isRunning
         rerouter.tick(_location.value, route?.takeIf { it.points.isNotEmpty() }?.let {
-            rerouter.destinationFor(it)
+            originalDestination ?: rerouter.destinationFor(it)
         }, enabled)
     }
 
@@ -298,6 +303,7 @@ class NavigationService : Service(), LocationListener {
         providerEnabled = false
         NavigationSimulator.stop()
         NavigationEngine.stop()
+        originalDestination = null
 
         if (::locationManager.isInitialized) {
             locationManager.removeUpdates(this)
