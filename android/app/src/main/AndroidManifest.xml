@@ -1,4 +1,4 @@
-This XML file does not appear to have any style information associated with it. The document tree is shown below.
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -23,9 +23,6 @@ This XML file does not appear to have any style information associated with it. 
         包名与入口各异，全部列出；辅助包是某些 ROM 上的真实入口。
      -->
 <queries>
-<intent>
-<action android:name="android.intent.action.TTS_SERVICE"/>
-</intent>
 <package android:name="com.oplus.ocar"/>
 <package android:name="com.baidu.carlife.oppo"/>
 <package android:name="com.miui.carlink"/>
@@ -35,6 +32,9 @@ This XML file does not appear to have any style information associated with it. 
 <package android:name="com.baidu.carlife.vivo"/>
 <package android:name="com.hihonor.auto"/>
 <package android:name="com.baidu.carlife.honor"/>
+<intent>
+<action android:name="android.intent.action.TTS_SERVICE"/>
+</intent>
 </queries>
 <application android:allowBackup="true" android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="@xml/backup_rules" android:icon="@mipmap/ic_launcher" android:label="@string/app_name" android:roundIcon="@mipmap/ic_launcher_round" android:supportsRtl="true" android:theme="@style/Theme.CarWithin">
 <service android:name=".ProjectionService" android:exported="false" android:foregroundServiceType="specialUse|mediaProjection">
