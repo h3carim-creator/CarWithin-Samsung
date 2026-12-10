@@ -19,6 +19,7 @@ class NavigationRerouter(private val scope: CoroutineScope) {
     private val _state = MutableStateFlow(ReroutingState())
     val state = _state.asStateFlow()
     private var job: Job? = null
+    private var manualRequest = false
     private var generation = 0L
     private var observedRoute: MotorcycleRoute? = null
     private var offSince: Long? = null
@@ -27,10 +28,14 @@ class NavigationRerouter(private val scope: CoroutineScope) {
     private var latestFix: Location? = null
     private var target: LatLng? = null
 
+    fun destinationFor(route: MotorcycleRoute): LatLng =
+        if (observedRoute === route) target ?: route.points.last() else route.points.last()
+
     fun reset() {
         generation++
         job?.cancel()
         job = null
+        manualRequest = false
         observedRoute = null
         offSince = null
         nextAllowed = 0L
@@ -64,14 +69,19 @@ class NavigationRerouter(private val scope: CoroutineScope) {
         latestFix = fix?.let { Location(it) }
         val now = SystemClock.elapsedRealtime()
         if (!validFix(latestFix) || !nav.gpsReliable ||
-            nav.status != NavigationStatus.OFF_ROUTE) {
+            (nav.status != NavigationStatus.OFF_ROUTE && !manualRequest)) {
             offSince = null
             if (job != null) {
                 generation++
                 job?.cancel()
                 job = null
+                manualRequest = false
                 _state.value = _state.value.copy(requesting = false, message = "重新規劃已取消")
             }
+            return
+        }
+        if (nav.status != NavigationStatus.OFF_ROUTE) {
+            offSince = null
             return
         }
         val since = offSince ?: now.also { offSince = it }
@@ -84,7 +94,8 @@ class NavigationRerouter(private val scope: CoroutineScope) {
     fun requestManual(): Boolean {
         val route = observedRoute ?: return false
         val destination = target ?: return false
-        if (!NavigationEngine.state.value.active || !validFix(latestFix) ||
+        if (NavigationSimulator.isRunning || NavigationEngine.getCurrentRoute() !== route ||
+            !NavigationEngine.state.value.active || !NavigationEngine.state.value.gpsReliable || !validFix(latestFix) ||
             job != null || SystemClock.elapsedRealtime() < nextAllowed) return false
         request(route, destination, true)
         return true
@@ -92,6 +103,7 @@ class NavigationRerouter(private val scope: CoroutineScope) {
 
     private fun request(oldRoute: MotorcycleRoute, destination: LatLng, manual: Boolean) {
         val start = latestFix?.let { Location(it) } ?: return
+        manualRequest = manual
         val token = ++generation
         nextAllowed = SystemClock.elapsedRealtime() + 15000L
         _state.value = _state.value.copy(requesting = true, message = "正在重新規劃路線…", retryAtElapsedMs = nextAllowed)
@@ -102,7 +114,7 @@ class NavigationRerouter(private val scope: CoroutineScope) {
                 ensureActive()
                 val nav = NavigationEngine.state.value
                 val current = latestFix
-                if (token != generation || NavigationEngine.getCurrentRoute() !== oldRoute ||
+                if (NavigationSimulator.isRunning || token != generation || NavigationEngine.getCurrentRoute() !== oldRoute ||
                     !nav.active || !nav.gpsReliable || !validFix(current) ||
                     (!manual && nav.status != NavigationStatus.OFF_ROUTE)) return@launch
                 // Reject responses whose origin has become too stale while travelling.
@@ -130,6 +142,7 @@ class NavigationRerouter(private val scope: CoroutineScope) {
             } finally {
                 if (token == generation) {
                     job = null
+                    manualRequest = false
                     if (_state.value.requesting) _state.value = _state.value.copy(requesting = false, message = "重新規劃已取消")
                 }
             }
