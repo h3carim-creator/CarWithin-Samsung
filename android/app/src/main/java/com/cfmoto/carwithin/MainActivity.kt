@@ -524,9 +524,13 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-                NavigationPanel()
-                
+
+        NavigationPanel()
+
+        NavigationMap()
+
         Group("输出") {
+
             Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title, enabled = false)
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection, enabled = false)
