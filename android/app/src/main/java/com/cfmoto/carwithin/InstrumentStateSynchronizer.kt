@@ -29,7 +29,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
     fun start(fps: Int = 2) {
         checkMain()
         check(!closed)
-        require(fps in 1..5)
+        require(fps in 1..10)
         if (job?.isActive == true) return
         InstrumentPreferences.initialize(app)
         controller.start(fps)
