@@ -70,7 +70,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         if (liveSimulation) liveAvailable && rerouteState.requesting else status == "REROUTING",
         if (liveSimulation) liveAvailable && rerouteState.message.startsWith("重新規劃失敗") else status == "REROUTE FAILED")
     val mapEnabled = liveSimulation && liveAvailable
-    val mapResult = rememberInstrumentMapFrame(snapshot, mapEnabled, selectedNav.speedKmh)
+    val mapResult = rememberInstrumentMapFrame(snapshot, mapEnabled, selectedNav.speedKmh, settings.mapPerformance)
     val mapFrame = mapResult?.bitmap
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
@@ -79,7 +79,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
         if (mapEnabled) {
             Text(if (mapFrame == null) "Map loading / unavailable" else "Live simulation map", style = MaterialTheme.typography.labelSmall)
-            mapResult?.let { Text("Snapshot: ${it.renderDurationMs} ms · target ≤10 FPS", style = MaterialTheme.typography.labelSmall) }
+            mapResult?.let { Text("Snapshot: ${it.renderDurationMs} ms · target ≤${settings.mapPerformance.fps} FPS", style = MaterialTheme.typography.labelSmall) }
             Text(InstrumentMapRenderer.ATTRIBUTION, style = MaterialTheme.typography.labelSmall)
         }
         PreviewChoice("Navigation source", listOf("STATIC", "LIVE SIMULATION"), if (liveSimulation) "LIVE SIMULATION" else "STATIC") { liveSimulation = it == "LIVE SIMULATION" }
@@ -109,12 +109,13 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
 /** Foreground phone preview only. The bitmap is never shared with production output. */
 @Composable
 private fun rememberInstrumentMapFrame(
-    snapshot: InstrumentNavigationState, enabled: Boolean, navigationSpeedKmh: Double
+    snapshot: InstrumentNavigationState, enabled: Boolean, navigationSpeedKmh: Double, performance: InstrumentMapPerformance
 ): InstrumentMapRenderer.Result.Ready? {
     val context = LocalContext.current
     val lifecycle = (context as LifecycleOwner).lifecycle
     val latest by rememberUpdatedState(snapshot)
     val latestSpeed by rememberUpdatedState(navigationSpeedKmh)
+    val latestPerformance by rememberUpdatedState(performance)
     val night = snapshot.night
     val camera = remember(enabled) { InstrumentCameraPolicy() }
     val route = snapshot.routePoints
@@ -149,7 +150,7 @@ private fun rememberInstrumentMapFrame(
                             latitude = position.latitude, longitude = position.longitude,
                             zoom = camera.zoom, bearing = camera.bearing, expanded = expanded, night = night,
                             route = route, position = position, positionReliable = reliable,
-                            heading = state.bearing)
+                            heading = state.bearing, performance = latestPerformance)
                         renderer.render(request) { result ->
                             val current = latest
                             if (NavigationSimulator.isRunning && current.routePoints == route &&
