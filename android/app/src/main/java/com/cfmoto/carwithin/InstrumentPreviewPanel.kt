@@ -70,7 +70,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         if (liveSimulation) liveAvailable && rerouteState.requesting else status == "REROUTING",
         if (liveSimulation) liveAvailable && rerouteState.message.startsWith("重新規劃失敗") else status == "REROUTE FAILED")
     val mapEnabled = liveSimulation && liveAvailable
-    val mapFrame = rememberInstrumentMapFrame(snapshot, mapEnabled)
+    val mapFrame = rememberInstrumentMapFrame(snapshot, mapEnabled, selectedNav.speedKmh)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
@@ -107,15 +107,18 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
 /** Foreground phone preview only. The bitmap is never shared with production output. */
 @Composable
 private fun rememberInstrumentMapFrame(
-    snapshot: InstrumentNavigationState, enabled: Boolean
+    snapshot: InstrumentNavigationState, enabled: Boolean, navigationSpeedKmh: Double
 ): android.graphics.Bitmap? {
     val context = LocalContext.current
     val lifecycle = (context as LifecycleOwner).lifecycle
     val latest by rememberUpdatedState(snapshot)
+    val latestSpeed by rememberUpdatedState(navigationSpeedKmh)
+    val night = snapshot.night
+    val camera = remember(enabled) { InstrumentCameraPolicy() }
     val route = snapshot.routePoints
     val expanded = snapshot.expandMap
     val reliable = snapshot.positionReliable
-    var frame by remember(enabled, route, expanded, reliable) {
+    var frame by remember(enabled, route, expanded, reliable, night) {
         mutableStateOf<InstrumentMapRenderer.Result.Ready?>(null)
     }
     var lastPosition by remember(enabled) { mutableStateOf<InstrumentPosition?>(null) }
@@ -126,7 +129,7 @@ private fun rememberInstrumentMapFrame(
             snapshot.bearing?.let { lastBearing = it.toDouble() }
         }
     }
-    LaunchedEffect(enabled, route, expanded, reliable, lifecycle) {
+    LaunchedEffect(enabled, route, expanded, reliable, night, lifecycle) {
         if (!enabled || route.isEmpty()) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val renderer = InstrumentMapRenderer(context)
@@ -139,15 +142,16 @@ private fun rememberInstrumentMapFrame(
                         state.routePoints == route && state.expandMap == expanded &&
                         state.positionReliable == reliable && position != null &&
                         position.latitude in -85.0..85.0 && position.longitude in -180.0..180.0) {
+                        camera.update(state, latestSpeed, lastBearing, SystemClock.elapsedRealtime())
                         val request = InstrumentMapRenderer.Request(
                             latitude = position.latitude, longitude = position.longitude,
-                            zoom = 16.0, bearing = lastBearing, expanded = expanded,
+                            zoom = camera.zoom, bearing = camera.bearing, expanded = expanded, night = night,
                             route = route, position = position, positionReliable = reliable,
                             heading = state.bearing)
                         renderer.render(request) { result ->
                             val current = latest
                             if (NavigationSimulator.isRunning && current.routePoints == route &&
-                                current.expandMap == expanded && current.positionReliable == reliable &&
+                                current.expandMap == expanded && current.positionReliable == reliable && current.night == night &&
                                 current.routeSource == InstrumentRouteSource.SIMULATION) {
                                 if (result is InstrumentMapRenderer.Result.Ready) frame = result
                             }
@@ -165,4 +169,41 @@ private fun rememberInstrumentMapFrame(
     // Never recycle a bitmap that may still be referenced by Android's drawing pipeline.
     // Replaced frames become eligible for GC after the View releases its reference.
     return frame?.bitmap?.takeIf { enabled && NavigationSimulator.isRunning && !it.isRecycled }
+}
+
+/** Preview camera policy; GPS speed is used only for map scale. */
+private class InstrumentCameraPolicy {
+    var zoom = 16.0
+        private set
+    var bearing = 0.0
+        private set
+    private var initialized = false
+    private var pending = 16.0
+    private var pendingSince = 0L
+    private var lastUpdate = 0L
+    fun update(s: InstrumentNavigationState, speed: Double, heading: Double, now: Long) {
+        if (!s.positionReliable) return
+        val d = s.primaryTurn?.distanceMeters
+        val v = speed.takeIf { it.isFinite() && it >= 0 } ?: 0.0
+        val target = when {
+            s.guidanceStatus == InstrumentGuidanceStatus.OFF_ROUTE || s.guidanceStatus == InstrumentGuidanceStatus.REROUTING || s.guidanceStatus == InstrumentGuidanceStatus.REROUTE_FAILED -> 15.5
+            d != null && d < 100 -> 18.0
+            d != null && d < 300 -> 17.0
+            v >= 90 -> 14.0
+            v >= 60 -> 15.0
+            else -> 16.0
+        }
+        val h = ((heading % 360) + 360) % 360
+        if (!initialized) { initialized = true; zoom = target; bearing = h; pending = target; pendingSince = now; lastUpdate = now; return }
+        val dt = ((now - lastUpdate).coerceIn(0L, 1000L)) / 1000.0
+        lastUpdate = now
+        if (target != pending) { pending = target; pendingSince = now }
+        if (now - pendingSince >= 2000 || (d != null && d < 100 && target > zoom)) {
+            zoom += (target - zoom).coerceIn(-dt, dt)
+        }
+        if (v >= 5 && h.isFinite()) {
+            val delta = (h - bearing + 540) % 360 - 180
+            if (kotlin.math.abs(delta) >= 5) bearing = (bearing + delta.coerceIn(-45 * dt, 45 * dt) + 360) % 360
+        }
+    }
 }
