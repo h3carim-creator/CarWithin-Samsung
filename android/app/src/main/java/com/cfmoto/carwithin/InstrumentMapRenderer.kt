@@ -39,7 +39,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         val height: Int get() = if (expanded) 229 else 205
     }
     sealed class Result {
-        data class Ready(val request: Request, val bitmap: Bitmap, val capturedAtMs: Long) : Result()
+        data class Ready(val request: Request, val bitmap: Bitmap, val capturedAtMs: Long, val renderDurationMs: Long) : Result()
         data class Failed(val request: Request, val message: String) : Result()
     }
     private val app = context.applicationContext
@@ -52,6 +52,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
     private var closed = false
     private var lastStart = -1000L
     private var timeout: Runnable? = null
+    private var retryAfter = 0L
 
     private fun mainThread() = check(Looper.myLooper() == Looper.getMainLooper())
 
@@ -61,7 +62,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
     fun render(request: Request, callback: (Result) -> Unit): Boolean {
         mainThread()
         val now = SystemClock.elapsedRealtime()
-        if (closed || busy || now - lastStart < 1000L) return false
+        if (closed || busy || now < retryAfter || now - lastStart < 100L) return false
         lastStart = now
         busy = true
         val token = ++generation
@@ -70,6 +71,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
             timeout?.let { handler.removeCallbacks(it) }
             timeout = null
             busy = false
+            if (result is Result.Failed) retryAfter = SystemClock.elapsedRealtime() + 1000L
             callback(result)
         }
         try {
@@ -94,6 +96,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
             val task = Runnable {
                 if (token == generation && busy && !closed) {
                     cancel()
+                    retryAfter = SystemClock.elapsedRealtime() + 1000L
                     callback(Result.Failed(request, "Map rendering timed out"))
                 }
             }
@@ -107,7 +110,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
                         drawOverlay(bitmap, request) { point ->
                             snapshot.pixelForLatLng(LatLng(point.latitude, point.longitude))
                         }
-                        finish(Result.Ready(request, bitmap, SystemClock.elapsedRealtime()))
+                        finish(Result.Ready(request, bitmap, now, SystemClock.elapsedRealtime() - now))
                     } catch (e: Exception) {
                         finish(Result.Failed(request, e.message ?: "Map overlay failed"))
                     }
@@ -118,6 +121,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         } catch (e: Exception) {
             if (token == generation && busy) {
                 cancel()
+                retryAfter = SystemClock.elapsedRealtime() + 1000L
                 callback(Result.Failed(request, e.message ?: "Map rendering failed"))
             }
         }
@@ -131,15 +135,32 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         fun valid(p: InstrumentPosition) = p.latitude.isFinite() && p.longitude.isFinite() &&
             p.latitude in -85.0..85.0 && p.longitude in -180.0..180.0
         val path = Path()
+        // Conservative geographic prefilter: generous margin around the rotated viewport.
+        // At low zoom or near the antimeridian, keep all segments.
+        val span = 360.0 * kotlin.math.hypot(bitmap.width.toDouble(), bitmap.height.toDouble()) /
+            (256.0 * Math.pow(2.0, request.zoom)) * 2.0
+        val filter = request.zoom >= 10.0 && kotlin.math.abs(request.longitude) + span < 180.0
+        fun visibleSegment(a: InstrumentPosition, b: InstrumentPosition): Boolean = !filter ||
+            (minOf(a.latitude,b.latitude) <= request.latitude + span && maxOf(a.latitude,b.latitude) >= request.latitude - span &&
+             minOf(a.longitude,b.longitude) <= request.longitude + span && maxOf(a.longitude,b.longitude) >= request.longitude - span)
+        var connected = false
         var previous: InstrumentPosition? = null
         for (point in request.route) {
-            if (!valid(point)) { previous = null; continue }
-            val pixel = project(point)
-            if (!pixel.x.isFinite() || !pixel.y.isFinite()) { previous = null; continue }
-            if (previous == null || kotlin.math.abs(point.longitude - previous.longitude) > 180.0)
-                path.moveTo(pixel.x, pixel.y)
-            else path.lineTo(pixel.x, pixel.y)
+            if (!valid(point)) { previous = null; connected = false; continue }
+            val prior = previous
             previous = point
+            if (prior == null || kotlin.math.abs(point.longitude - prior.longitude) > 180.0 || !visibleSegment(prior, point)) {
+                connected = false; continue
+            }
+            val pixel = project(point)
+            if (!pixel.x.isFinite() || !pixel.y.isFinite()) { connected = false; continue }
+            if (!connected) {
+                val start = project(prior)
+                if (!start.x.isFinite() || !start.y.isFinite()) continue
+                path.moveTo(start.x, start.y)
+            }
+            path.lineTo(pixel.x, pixel.y)
+            connected = true
         }
         paint.style = Paint.Style.STROKE
         paint.strokeCap = Paint.Cap.ROUND
