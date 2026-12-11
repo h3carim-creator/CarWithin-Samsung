@@ -104,6 +104,8 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         return controller.copyLatestFrame()
     }
 
+    fun powerSample(requested: Boolean, held: Boolean) { checkMain(); controller.powerSample(requested, held) }
+
     fun screenChanged(off: Boolean) { checkMain(); controller.screenChanged(off) }
 
     fun stop() {
