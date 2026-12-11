@@ -5,12 +5,18 @@ import android.content.res.Configuration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class InstrumentMapPerformance(val label: String, val fps: Int) {
+    ECO("Eco", 2), BALANCED("Balanced", 5), PERFORMANCE("Performance", 10);
+    val intervalMs: Long get() = 1000L / fps
+}
+
 /** Display preferences only; no ECU commands or telemetry overrides. */
 data class InstrumentSettings(
     val vehicleId: String = VehicleProfiles.CFMOTO_450CL_C.id,
     val theme: InstrumentTheme = InstrumentTheme.AUTO,
     val showMusic: Boolean = true,
-    val showSafeArea: Boolean = false
+    val showSafeArea: Boolean = false,
+    val mapPerformance: InstrumentMapPerformance = InstrumentMapPerformance.PERFORMANCE
 ) {
     val profile: VehicleProfile get() = VehicleProfiles.find(vehicleId)
         ?: VehicleProfiles.CFMOTO_450CL_C
@@ -43,7 +49,9 @@ object InstrumentPreferences {
             ?: InstrumentTheme.AUTO
         _state.value = InstrumentSettings(profile.id, theme,
             values["show_music"] as? Boolean ?: true,
-            values["show_safe_area"] as? Boolean ?: false)
+            values["show_safe_area"] as? Boolean ?: false,
+            InstrumentMapPerformance.values().firstOrNull { it.name == values["map_performance"] }
+                ?: InstrumentMapPerformance.PERFORMANCE)
         prefs = p
     }
 
@@ -55,12 +63,14 @@ object InstrumentPreferences {
         p.edit().putString("vehicle_id", next.vehicleId)
             .putString("theme", next.theme.name)
             .putBoolean("show_music", next.showMusic)
-            .putBoolean("show_safe_area", next.showSafeArea).apply()
+            .putBoolean("show_safe_area", next.showSafeArea)
+            .putString("map_performance", next.mapPerformance.name).apply()
         _state.value = next
     }
     fun selectVehicle(id: String) = update { it.copy(vehicleId = id) }
     fun setTheme(theme: InstrumentTheme) = update { it.copy(theme = theme) }
     fun setShowMusic(value: Boolean) = update { it.copy(showMusic = value) }
     fun setShowSafeArea(value: Boolean) = update { it.copy(showSafeArea = value) }
+    fun setMapPerformance(value: InstrumentMapPerformance) = update { it.copy(mapPerformance = value) }
     fun reset() = update { InstrumentSettings() }
 }
