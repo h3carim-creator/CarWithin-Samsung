@@ -111,6 +111,10 @@ fun InstrumentBackgroundPanel() {
         fun rate(count: Long, ms: Long) = if (ms > 0) String.format(Locale.US, "%.2f", count * 1000.0 / ms) else "—"
         val lastMinute = ((runtime - 1).coerceAtLeast(0L)) / 60000L
         val history = if (d.startedAt >= 0) (maxOf(0L, lastMinute - 179L)..lastMinute).map { "Minute ${it + 1}: ${d.history[it] ?: 0L}" } else emptyList()
+        val m = d.mapMetrics
+        fun distribution(name: String, v: InstrumentMapMetrics.Distribution): String =
+            if (v.count == 0L) "$name: no samples" else
+                "$name: n=${v.count}; avg=${String.format(Locale.US, "%.2f", v.average)} ms; P50=${v.p50}; P95=${v.p95}; P99=${v.p99}; peak=${v.peak} ms; >200=${v.over200}; >500=${v.over500}; >1000=${v.over1000}"
         val report = listOf("Session runtime: ${runtime / 1000} s", "Target FPS: ${d.targetFps}", "Published frames: ${d.frames}",
             "Session average FPS: ${rate(d.frames, runtime)}", "Longest gap (including idle): $gap ms",
             "Screen-off duration: ${off / 1000} s", "Screen-off frames: ${d.offFrames}", "Screen-off FPS: ${rate(d.offFrames, off)}",
@@ -119,6 +123,11 @@ fun InstrumentBackgroundPanel() {
             "WakeLock requested: ${d.wakeRequested}", "WakeLock held (last sample): ${d.wakeHeld}", "WakeLock ever held (sampled): ${d.wakeEverHeld}",
             "CPU suspend estimate: ${d.suspendMs} ms", "Scheduler ticks: ${d.schedulerTicks}", "Scheduler peak delay: ${d.schedulerPeakMs} ms",
             "State updates: ${d.stateUpdates}; peak gap: ${d.stateGapMs} ms", "Accepted map updates: ${d.mapUpdates}; peak gap: ${d.mapGapMs} ms",
+            distribution("Map accepted gap", m.gaps), distribution("Snapshot success duration", m.snapshots),
+            distribution("Published map age", m.ages),
+            "Snapshot failures: ${m.failures}; timeouts: ${m.timeouts}; rejected ready: ${m.rejected}",
+            "Map expiry events: ${m.expiredEvents}; no-map frames: ${m.noMapFrames}; stale published frames: ${m.stalePublishedFrames}",
+            "Last published map age: ${m.lastPublishedMapAgeMs?.let { "$it ms" } ?: "—"}",
             "Unchanged frame skips: ${d.unchangedSkips}", "Interactive now: ${context.getSystemService(android.os.PowerManager::class.java).isInteractive}").joinToString("\n")
         HorizontalDivider()
         Text(report)
