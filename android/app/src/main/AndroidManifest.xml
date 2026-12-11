@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
 <uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.WAKE_LOCK"/>
 <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
 <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
@@ -13,15 +14,15 @@
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
 <uses-feature android:name="android.hardware.wifi.direct" android:required="false"/>
-<!--  侧载自用工具：用 QUERY_ALL_PACKAGES 兜底，避免个别 ROM 上 queries 漏配导致误报「未安装」。  -->
+<!--   侧载自用工具：用 QUERY_ALL_PACKAGES 兜底，避免个别 ROM 上 queries 漏配导致误报「未安装」。   -->
 <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission"/>
-<!--  上一轮会话残留时清理车联 App 后台进程，让它重新监听七端口（普通权限）。  -->
+<!--   上一轮会话残留时清理车联 App 后台进程，让它重新监听七端口（普通权限）。   -->
 <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
-<!-- 
+<!--  
         包可见性：Android 11 起不声明就查不到厂商车联 App。
         四家（OPPO / 小米 / vivo / 荣耀）经百度 CarLife+ 通道送画面，
         包名与入口各异，全部列出；辅助包是某些 ROM 上的真实入口。
-     -->
+      -->
 <queries>
 <package android:name="com.oplus.ocar"/>
 <package android:name="com.baidu.carlife.oppo"/>
