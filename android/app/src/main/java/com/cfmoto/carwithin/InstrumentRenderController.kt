@@ -30,7 +30,18 @@ class InstrumentRenderController : AutoCloseable {
         val offMs: Long = 0,
         val offFrames: Long = 0,
         val history: Map<Long, Long> = emptyMap(),
-        val screenEvents: List<String> = emptyList()
+        val screenEvents: List<String> = emptyList(),
+        val wakeRequested: Boolean = false,
+        val wakeHeld: Boolean = false,
+        val wakeEverHeld: Boolean = false,
+        val suspendMs: Long = 0,
+        val schedulerPeakMs: Long = 0,
+        val stateGapMs: Long = 0,
+        val mapGapMs: Long = 0,
+        val unchangedSkips: Long = 0,
+        val schedulerTicks: Long = 0,
+        val stateUpdates: Long = 0,
+        val mapUpdates: Long = 0
     )
 
     private val lock = Any()
@@ -51,6 +62,16 @@ class InstrumentRenderController : AutoCloseable {
     private var mapAt = -1L
     private var revision = 0L
     private var renderedRevision = -1L
+    private var sleepBaseline = 0L
+    private var lastStateUpdate = -1L
+    private var lastMapUpdate = -1L
+    fun powerSample(requested: Boolean, held: Boolean) = synchronized(lock) {
+        val d = _diagnostics.value
+        if (d.running) _diagnostics.value = d.copy(wakeRequested = requested, wakeHeld = held,
+            wakeEverHeld = d.wakeEverHeld || held, suspendMs = suspendEstimate())
+    }
+    private fun suspendEstimate() = (SystemClock.elapsedRealtime() - SystemClock.uptimeMillis() - sleepBaseline).coerceAtLeast(0L)
+
 
     /** Submit a stable snapshot; caller must not mutate its collections afterwards. */
     fun submitState(value: InstrumentNavigationState) = synchronized(lock) {
@@ -67,6 +88,11 @@ class InstrumentRenderController : AutoCloseable {
             latest?.recycle()
             latest = null
         }
+        val at = SystemClock.elapsedRealtime()
+        val diag = _diagnostics.value
+        if (diag.running) _diagnostics.value = diag.copy(stateUpdates = diag.stateUpdates + 1,
+            stateGapMs = maxOf(diag.stateGapMs, if (lastStateUpdate >= 0) at - lastStateUpdate else 0L))
+        lastStateUpdate = at
         val next = value.copy(routePoints = value.routePoints.toList())
         if (state != next) { state = next; revision++ }
     }
@@ -78,6 +104,13 @@ class InstrumentRenderController : AutoCloseable {
             ?.copy(Bitmap.Config.ARGB_8888, false)
         if (copy == null && map != null) {
             generation++; latest?.recycle(); latest = null
+        }
+        if (copy != null && _diagnostics.value.running) {
+            val at = SystemClock.elapsedRealtime()
+            val diag = _diagnostics.value
+            _diagnostics.value = diag.copy(mapUpdates = diag.mapUpdates + 1,
+                mapGapMs = maxOf(diag.mapGapMs, if (lastMapUpdate >= 0) at - lastMapUpdate else 0L))
+            lastMapUpdate = at
         }
         map?.recycle(); map = copy; mapAt = if (copy == null) -1L else capturedAtMs
         revision++
@@ -92,16 +125,28 @@ class InstrumentRenderController : AutoCloseable {
         renderedRevision = -1L
         session++
         val token = session
+        sleepBaseline = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+        lastStateUpdate = -1L; lastMapUpdate = -1L
         _diagnostics.value = Diagnostics(running = true, targetFps = fps, startedAt = SystemClock.elapsedRealtime())
         val interval = 1000L / fps
         job = scope.launch {
+            var due = SystemClock.elapsedRealtime()
             while (isActive) {
                 val started = SystemClock.elapsedRealtime()
+                synchronized(lock) {
+                    val d = _diagnostics.value
+                    if (session == token && d.running) _diagnostics.value = d.copy(
+                        schedulerTicks = d.schedulerTicks + 1,
+                        schedulerPeakMs = maxOf(d.schedulerPeakMs, (started - due).coerceAtLeast(0L)),
+                        suspendMs = suspendEstimate())
+                }
                 try { renderPending(token) } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     synchronized(lock) { if (session == token && _diagnostics.value.running) { latest?.recycle(); latest = null; _diagnostics.value = _diagnostics.value.copy(error = e.message, lastFrameAtMs = null, renderErrors = _diagnostics.value.renderErrors + 1) } }
                 }
-                delay((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L))
+                val wait = (interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L)
+                due = SystemClock.elapsedRealtime() + wait
+                delay(wait)
             }
         }
     }
@@ -115,7 +160,11 @@ class InstrumentRenderController : AutoCloseable {
             if (map != null && now - mapAt !in 0L..5000L) {
                 map?.recycle(); map = null; mapAt = -1L; revision++; generation++; latest?.recycle(); latest = null
             }
-            if (revision == renderedRevision) return
+            if (revision == renderedRevision) {
+                val d = _diagnostics.value
+                _diagnostics.value = d.copy(unchangedSkips = d.unchangedSkips + 1)
+                return
+            }
             val snapshot = state ?: return
             val d = snapshot.profile.display
             require(d.widthPx in 1..2048 && d.heightPx in 1..2048)
@@ -208,7 +257,7 @@ class InstrumentRenderController : AutoCloseable {
             _diagnostics.value = d.copy(running = false, endedAt = now, lastFrameAtMs = null,
                 longestGapMs = maxOf(d.longestGapMs, now - maxOf(d.startedAt, d.lastSuccessAt)),
                 offMs = d.offMs + if (d.screenOff) now - d.offSince else 0L,
-                offSince = -1L, screenOff = false)
+                offSince = -1L, screenOff = false, wakeHeld = false, suspendMs = suspendEstimate())
         }
     }
 
