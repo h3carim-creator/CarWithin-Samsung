@@ -87,6 +87,9 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
                 size = null
                 snapshotter = MapSnapshotter(app, MapSnapshotter.Options(request.width, request.height)
                     .withPixelRatio(1f)
+                    // Attribution is drawn by the instrument canvas and preview UI.
+                    .withLogo(false)
+                    .withAttribution(false)
                     .withStyleBuilder(Style.Builder().fromUri(if (request.night) NIGHT_STYLE_URL else STYLE_URL))
                     .withCameraPosition(camera))
                 size = dimensions
