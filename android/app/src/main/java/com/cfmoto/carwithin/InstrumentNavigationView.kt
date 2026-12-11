@@ -170,7 +170,14 @@ class InstrumentNavigationRenderer {
         if(read(v.highBeam)==true) alerts.add("HIGH")
         read(v.turnSignals)?.let{if(it.left)alerts.add("←");if(it.right)alerts.add("→")}
         if(alerts.isNotEmpty()) { box(c,110f,290f,434f,312f,bg); text(c,alerts.joinToString(" · "),272f,305f,12f,red,310f,true) }
-        if(s.previewOnly) text(c,"SIMULATION · PREVIEW ONLY",272f,365f,11f,gold,250f,true)
+        if(s.previewOnly) {
+            box(c,147f,348f,397f,369f,bg)
+            text(c,"SIMULATION · PREVIEW ONLY",272f,362f,11f,gold,245f,true)
+            if(map!=null && !map.isRecycled) {
+                box(c,105f,bottom-14f,439f,bottom,bg)
+                text(c,"OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors",272f,bottom-4f,8f,fg,330f)
+            }
+        }
         val reliable=accepted && s.positionReliable && s.guidanceStatus==InstrumentGuidanceStatus.NAVIGATING
         val remaining=if(reliable)distance(s.remainingDistanceMeters) else if(accepted && s.guidanceStatus==InstrumentGuidanceStatus.ARRIVED)"0 m" else "—"
         text(c,"$remaining · ETA ${clock(s.etaMillis.takeIf{reliable})}",272f,bottom+23,15f,muted,220f)
