@@ -27,7 +27,8 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         val position: InstrumentPosition? = null,
         val positionReliable: Boolean = false,
         val heading: Float? = null,
-        val night: Boolean = false
+        val night: Boolean = false,
+        val performance: InstrumentMapPerformance = InstrumentMapPerformance.PERFORMANCE
     ) {
         init {
             require(latitude.isFinite() && latitude in -85.0..85.0)
@@ -62,7 +63,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
     fun render(request: Request, callback: (Result) -> Unit): Boolean {
         mainThread()
         val now = SystemClock.elapsedRealtime()
-        if (closed || busy || now < retryAfter || now - lastStart < 100L) return false
+        if (closed || busy || now < retryAfter || now - lastStart < request.performance.intervalMs) return false
         lastStart = now
         busy = true
         val token = ++generation
