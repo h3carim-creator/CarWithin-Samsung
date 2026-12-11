@@ -1,6 +1,9 @@
 package com.cfmoto.carwithin
 
 import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -66,11 +69,17 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         media,
         if (liveSimulation) liveAvailable && rerouteState.requesting else status == "REROUTING",
         if (liveSimulation) liveAvailable && rerouteState.message.startsWith("重新規劃失敗") else status == "REROUTE FAILED")
+    val mapEnabled = liveSimulation && liveAvailable
+    val mapFrame = rememberInstrumentMapFrame(snapshot, mapEnabled)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
-        AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot); it.showSafeArea = settings.showSafeArea },
+        AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot, mapFrame); it.showSafeArea = settings.showSafeArea },
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
+        if (mapEnabled) {
+            Text(if (mapFrame == null) "Map loading / unavailable" else "Live simulation map", style = MaterialTheme.typography.labelSmall)
+            Text(InstrumentMapRenderer.ATTRIBUTION, style = MaterialTheme.typography.labelSmall)
+        }
         PreviewChoice("Navigation source", listOf("STATIC", "LIVE SIMULATION"), if (liveSimulation) "LIVE SIMULATION" else "STATIC") { liveSimulation = it == "LIVE SIMULATION" }
         Text(if (!liveSimulation) "Static navigation scenario. Map not connected." else if (liveAvailable) "Following NavigationSimulator / NavigationEngine. Vehicle values remain synthetic." else "No active simulation. Start a route simulation on the home map first.")
         Row { Checkbox(unknown, { unknown = it }); Text("Unknown vehicle data / RPM scale", Modifier.padding(top = 12.dp)) }
@@ -93,4 +102,67 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     Box { OutlinedButton(onClick = { expanded = true }) { Text("$label: $value") }
         DropdownMenu(expanded, { expanded = false }) { options.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { select(option); expanded = false }) } }
     }
+}
+
+/** Foreground phone preview only. The bitmap is never shared with production output. */
+@Composable
+private fun rememberInstrumentMapFrame(
+    snapshot: InstrumentNavigationState, enabled: Boolean
+): android.graphics.Bitmap? {
+    val context = LocalContext.current
+    val lifecycle = (context as LifecycleOwner).lifecycle
+    val latest by rememberUpdatedState(snapshot)
+    val route = snapshot.routePoints
+    val expanded = snapshot.expandMap
+    val reliable = snapshot.positionReliable
+    var frame by remember(enabled, route, expanded, reliable) {
+        mutableStateOf<InstrumentMapRenderer.Result.Ready?>(null)
+    }
+    var lastPosition by remember(enabled) { mutableStateOf<InstrumentPosition?>(null) }
+    var lastBearing by remember(enabled) { mutableStateOf(0.0) }
+    SideEffect {
+        if (enabled && snapshot.positionReliable) {
+            snapshot.position?.let { lastPosition = it }
+            snapshot.bearing?.let { lastBearing = it.toDouble() }
+        }
+    }
+    LaunchedEffect(enabled, route, expanded, reliable, lifecycle) {
+        if (!enabled || route.isEmpty()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val renderer = InstrumentMapRenderer(context)
+            try {
+                while (true) {
+                    val state = latest
+                    val position = if (state.positionReliable) state.position else lastPosition
+                    if (NavigationSimulator.isRunning && state.previewOnly &&
+                        state.routeSource == InstrumentRouteSource.SIMULATION &&
+                        state.routePoints == route && state.expandMap == expanded &&
+                        state.positionReliable == reliable && position != null &&
+                        position.latitude in -85.0..85.0 && position.longitude in -180.0..180.0) {
+                        val request = InstrumentMapRenderer.Request(
+                            latitude = position.latitude, longitude = position.longitude,
+                            zoom = 16.0, bearing = lastBearing, expanded = expanded,
+                            route = route, position = position, positionReliable = reliable,
+                            heading = state.bearing)
+                        renderer.render(request) { result ->
+                            val current = latest
+                            if (NavigationSimulator.isRunning && current.routePoints == route &&
+                                current.expandMap == expanded && current.positionReliable == reliable &&
+                                current.routeSource == InstrumentRouteSource.SIMULATION) {
+                                if (result is InstrumentMapRenderer.Result.Ready) frame = result
+                            }
+                        }
+                    }
+                    if (frame?.let { SystemClock.elapsedRealtime() - it.capturedAtMs > 5000L } == true) frame = null
+                    delay(250L)
+                }
+            } finally {
+                renderer.close()
+                frame = null
+            }
+        }
+    }
+    // Never recycle a bitmap that may still be referenced by Android's drawing pipeline.
+    // Replaced frames become eligible for GC after the View releases its reference.
+    return frame?.bitmap?.takeIf { enabled && NavigationSimulator.isRunning && !it.isRecycled }
 }
