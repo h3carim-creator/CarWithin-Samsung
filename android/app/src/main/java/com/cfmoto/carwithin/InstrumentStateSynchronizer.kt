@@ -14,6 +14,8 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val controller = InstrumentRenderController()
+    private val maps = InstrumentBackgroundMap(app, controller)
+    private var mapJob: Job? = null
     val diagnostics = controller.diagnostics
     private val _snapshot = MutableStateFlow<InstrumentNavigationState?>(null)
     val snapshot = _snapshot.asStateFlow()
@@ -31,6 +33,15 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         if (job?.isActive == true) return
         InstrumentPreferences.initialize(app)
         controller.start(fps)
+        mapJob = scope.launch {
+            while (isActive) {
+                try { maps.tick(_snapshot.value) } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    maps.reset()
+                }
+                delay(50L)
+            }
+        }
         job = scope.launch {
             while (isActive) {
                 try {
@@ -41,6 +52,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     // Fail closed: discard any previously published frame.
+                    maps.reset()
                     controller.stop()
                     _snapshot.value = null
                     _error.value = e.message ?: e.javaClass.simpleName
@@ -95,6 +107,8 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
 
     fun stop() {
         checkMain()
+        mapJob?.cancel(); mapJob = null
+        maps.reset()
         job?.cancel()
         job = null
         controller.stop()
@@ -108,6 +122,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         stop()
         closed = true
         scope.cancel()
+        maps.close()
         controller.close()
     }
 }
