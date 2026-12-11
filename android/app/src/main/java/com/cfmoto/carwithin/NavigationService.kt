@@ -7,6 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -104,6 +108,15 @@ class NavigationService : Service(), LocationListener {
     private var instrument: InstrumentStateSynchronizer? = null
     private var instrumentJob: Job? = null
 
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF || intent.action == Intent.ACTION_SCREEN_ON) {
+                instrument?.screenChanged(intent.action == Intent.ACTION_SCREEN_OFF)
+            }
+        }
+    }
+
     private fun startInstrument(fps: Int): Boolean {
         if (!_running.value || !NavigationSimulator.isRunning || fps !in 1..10) return false
         if (instrument != null) return true
@@ -112,6 +125,12 @@ class NavigationService : Service(), LocationListener {
             val sync = InstrumentStateSynchronizer(this)
             instrument = sync
             sync.start(fps)
+            val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(screenReceiver, filter)
+            screenReceiverRegistered = true
+            sync.screenChanged(!getSystemService(PowerManager::class.java).isInteractive)
+            _instrumentDiagnostics.value = sync.diagnostics.value
             _instrumentRunning.value = true
             instrumentJob = serviceScope.launch {
                 while (isActive) {
@@ -140,7 +159,11 @@ class NavigationService : Service(), LocationListener {
         val sync = instrument
         instrument = null
         try { sync?.close() } catch (e: Exception) { Log.w(TAG, "Instrument cleanup failed", e) }
-        _instrumentDiagnostics.value = InstrumentRenderController.Diagnostics()
+        if (screenReceiverRegistered) {
+            unregisterReceiver(screenReceiver)
+            screenReceiverRegistered = false
+        }
+        if (sync != null) _instrumentDiagnostics.value = sync.diagnostics.value
         _instrumentError.value = null
     }
 
