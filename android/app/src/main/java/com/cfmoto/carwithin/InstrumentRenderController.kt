@@ -41,10 +41,12 @@ class InstrumentRenderController : AutoCloseable {
         val unchangedSkips: Long = 0,
         val schedulerTicks: Long = 0,
         val stateUpdates: Long = 0,
-        val mapUpdates: Long = 0
+        val mapUpdates: Long = 0,
+        val mapMetrics: InstrumentMapMetrics.Report = InstrumentMapMetrics.Report()
     )
 
     private val lock = Any()
+    private val mapMetrics = InstrumentMapMetrics()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val renderer = InstrumentFrameRenderer()
     private val _diagnostics = MutableStateFlow(Diagnostics())
@@ -97,6 +99,19 @@ class InstrumentRenderController : AutoCloseable {
         if (state != next) { state = next; revision++ }
     }
 
+    fun recordMapExpiry() = synchronized(lock) {
+        val d = _diagnostics.value
+        if (d.running) { mapMetrics.expired(); _diagnostics.value = d.copy(mapMetrics = mapMetrics.report()) }
+    }
+
+    fun recordMapResult(durationMs: Long?, failure: String? = null, rejected: Boolean = false) = synchronized(lock) {
+        val d = _diagnostics.value
+        if (d.running) {
+            mapMetrics.result(durationMs, failure, rejected)
+            _diagnostics.value = d.copy(mapMetrics = mapMetrics.report())
+        }
+    }
+
     /** Copies caller-owned map; no mutable bitmap crosses threads. */
     fun submitMap(value: Bitmap?, capturedAtMs: Long = -1L) = synchronized(lock) {
         check(!closed)
@@ -108,7 +123,8 @@ class InstrumentRenderController : AutoCloseable {
         if (copy != null && _diagnostics.value.running) {
             val at = SystemClock.elapsedRealtime()
             val diag = _diagnostics.value
-            _diagnostics.value = diag.copy(mapUpdates = diag.mapUpdates + 1,
+            if (lastMapUpdate >= 0) mapMetrics.gap(at - lastMapUpdate)
+            _diagnostics.value = diag.copy(mapMetrics = mapMetrics.report(), mapUpdates = diag.mapUpdates + 1,
                 mapGapMs = maxOf(diag.mapGapMs, if (lastMapUpdate >= 0) at - lastMapUpdate else 0L))
             lastMapUpdate = at
         }
@@ -127,6 +143,7 @@ class InstrumentRenderController : AutoCloseable {
         val token = session
         sleepBaseline = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
         lastStateUpdate = -1L; lastMapUpdate = -1L
+        mapMetrics.reset()
         _diagnostics.value = Diagnostics(running = true, targetFps = fps, startedAt = SystemClock.elapsedRealtime())
         val interval = 1000L / fps
         job = scope.launch {
@@ -158,6 +175,8 @@ class InstrumentRenderController : AutoCloseable {
             if (closed || session != token || !_diagnostics.value.running || rendering) return
             val now = SystemClock.elapsedRealtime()
             if (map != null && now - mapAt !in 0L..5000L) {
+                mapMetrics.expired()
+                _diagnostics.value = _diagnostics.value.copy(mapMetrics = mapMetrics.report())
                 map?.recycle(); map = null; mapAt = -1L; revision++; generation++; latest?.recycle(); latest = null
             }
             if (revision == renderedRevision) {
@@ -192,6 +211,10 @@ class InstrumentRenderController : AutoCloseable {
                 if (closed || generation != work.generation || !_diagnostics.value.running ||
                     (work.map != null && now - work.mapAt !in 0L..5000L)) {
                     work.target.recycle()
+                    if (session == token && _diagnostics.value.running && work.map != null && now - work.mapAt !in 0L..5000L) {
+                        mapMetrics.expired()
+                        _diagnostics.value = _diagnostics.value.copy(mapMetrics = mapMetrics.report())
+                    }
                     if (session == token && _diagnostics.value.running) _diagnostics.value = _diagnostics.value.copy(discarded = _diagnostics.value.discarded + 1)
                 } else if (failure != null) {
                     work.target.recycle(); latest?.recycle(); latest = null
@@ -201,6 +224,7 @@ class InstrumentRenderController : AutoCloseable {
                     latestMapAt = if (work.map != null) work.mapAt else -1L
                     renderedRevision = work.revision
                     val elapsed = now - started
+                    mapMetrics.frame(if (work.map != null) now - work.mapAt else null)
                     val old = _diagnostics.value
                     val minute = (now - old.startedAt) / 60000L
                     val history = (old.history + (minute to ((old.history[minute] ?: 0L) + 1L))).filterKeys { it >= minute - 179L }
@@ -209,7 +233,7 @@ class InstrumentRenderController : AutoCloseable {
                         lastFrameAtMs = now, error = null, lastSuccessAt = now,
                         longestGapMs = maxOf(old.longestGapMs, now - maxOf(old.startedAt, old.lastSuccessAt)),
                         offFrames = old.offFrames + if (old.screenOff) 1 else 0,
-                        history = history)
+                        history = history, mapMetrics = mapMetrics.report())
                 }
             }
         }
