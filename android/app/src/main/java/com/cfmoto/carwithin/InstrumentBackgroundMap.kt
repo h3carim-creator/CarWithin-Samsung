@@ -26,7 +26,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
             key = next
         }
         val now = SystemClock.elapsedRealtime()
-        if (capturedAt >= 0 && now - capturedAt > 5000L) { controller.submitMap(null); capturedAt = -1L }
+        if (capturedAt >= 0 && now - capturedAt > 5000L) { controller.recordMapExpiry(); controller.submitMap(null); capturedAt = -1L }
         if (s.positionReliable) lastPosition = s.position
         val position = lastPosition ?: return
         if (position.latitude !in -85.0..85.0 || position.longitude !in -180.0..180.0) return
@@ -42,10 +42,15 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
                 try {
                     if (!closed && token == generation && key == next && NavigationSimulator.isRunning &&
                         SystemClock.elapsedRealtime() - result.capturedAtMs in 0L..5000L) {
+                        controller.recordMapResult(result.renderDurationMs)
                         controller.submitMap(result.bitmap, result.capturedAtMs)
                         capturedAt = result.capturedAtMs
+                    } else if (!closed && token == generation && key == next && NavigationSimulator.isRunning) {
+                        controller.recordMapResult(result.renderDurationMs, rejected = true)
                     }
                 } finally { result.bitmap.recycle() }
+            } else if (result is InstrumentMapRenderer.Result.Failed && !closed && token == generation && key == next && NavigationSimulator.isRunning) {
+                controller.recordMapResult(null, failure = result.message)
             }
         }
     }
