@@ -26,7 +26,8 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
         val route: List<InstrumentPosition> = emptyList(),
         val position: InstrumentPosition? = null,
         val positionReliable: Boolean = false,
-        val heading: Float? = null
+        val heading: Float? = null,
+        val night: Boolean = false
     ) {
         init {
             require(latitude.isFinite() && latitude in -85.0..85.0)
@@ -45,6 +46,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
     private val handler = Handler(Looper.getMainLooper())
     private var snapshotter: MapSnapshotter? = null
     private var size: Pair<Int, Int>? = null
+    private var styleNight: Boolean? = null
     private var generation = 0L
     private var busy = false
     private var closed = false
@@ -76,15 +78,16 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
                 .target(LatLng(request.latitude, request.longitude))
                 .zoom(request.zoom).bearing(request.bearing).tilt(0.0).build()
             val dimensions = request.width to request.height
-            if (snapshotter == null || size != dimensions) {
+            if (snapshotter == null || size != dimensions || styleNight != request.night) {
                 snapshotter?.cancel()
                 snapshotter = null
                 size = null
                 snapshotter = MapSnapshotter(app, MapSnapshotter.Options(request.width, request.height)
                     .withPixelRatio(1f)
-                    .withStyleBuilder(Style.Builder().fromUri(STYLE_URL))
+                    .withStyleBuilder(Style.Builder().fromUri(if (request.night) NIGHT_STYLE_URL else STYLE_URL))
                     .withCameraPosition(camera))
                 size = dimensions
+                styleNight = request.night
             } else {
                 snapshotter!!.setCameraPosition(camera)
             }
@@ -190,6 +193,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
 
     companion object {
         const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        const val NIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
         const val ATTRIBUTION = "OpenFreeMap | © OpenMapTiles | © OpenStreetMap contributors"
     }
 }
