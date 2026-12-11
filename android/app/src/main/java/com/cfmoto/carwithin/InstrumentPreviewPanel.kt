@@ -70,7 +70,8 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         if (liveSimulation) liveAvailable && rerouteState.requesting else status == "REROUTING",
         if (liveSimulation) liveAvailable && rerouteState.message.startsWith("重新規劃失敗") else status == "REROUTE FAILED")
     val mapEnabled = liveSimulation && liveAvailable
-    val mapFrame = rememberInstrumentMapFrame(snapshot, mapEnabled, selectedNav.speedKmh)
+    val mapResult = rememberInstrumentMapFrame(snapshot, mapEnabled, selectedNav.speedKmh)
+    val mapFrame = mapResult?.bitmap
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
@@ -78,6 +79,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
         if (mapEnabled) {
             Text(if (mapFrame == null) "Map loading / unavailable" else "Live simulation map", style = MaterialTheme.typography.labelSmall)
+            mapResult?.let { Text("Snapshot: ${it.renderDurationMs} ms · target ≤10 FPS", style = MaterialTheme.typography.labelSmall) }
             Text(InstrumentMapRenderer.ATTRIBUTION, style = MaterialTheme.typography.labelSmall)
         }
         PreviewChoice("Navigation source", listOf("STATIC", "LIVE SIMULATION"), if (liveSimulation) "LIVE SIMULATION" else "STATIC") { liveSimulation = it == "LIVE SIMULATION" }
@@ -108,7 +110,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
 @Composable
 private fun rememberInstrumentMapFrame(
     snapshot: InstrumentNavigationState, enabled: Boolean, navigationSpeedKmh: Double
-): android.graphics.Bitmap? {
+): InstrumentMapRenderer.Result.Ready? {
     val context = LocalContext.current
     val lifecycle = (context as LifecycleOwner).lifecycle
     val latest by rememberUpdatedState(snapshot)
@@ -158,7 +160,7 @@ private fun rememberInstrumentMapFrame(
                         }
                     }
                     if (frame?.let { SystemClock.elapsedRealtime() - it.capturedAtMs > 5000L } == true) frame = null
-                    delay(250L)
+                    delay(50L)
                 }
             } finally {
                 renderer.close()
@@ -168,7 +170,7 @@ private fun rememberInstrumentMapFrame(
     }
     // Never recycle a bitmap that may still be referenced by Android's drawing pipeline.
     // Replaced frames become eligible for GC after the View releases its reference.
-    return frame?.bitmap?.takeIf { enabled && NavigationSimulator.isRunning && !it.isRecycled }
+    return frame?.takeIf { enabled && NavigationSimulator.isRunning && !it.bitmap.isRecycled }
 }
 
 /** Preview camera policy; GPS speed is used only for map scale. */
