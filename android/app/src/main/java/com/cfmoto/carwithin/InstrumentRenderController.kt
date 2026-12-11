@@ -26,6 +26,8 @@ class InstrumentRenderController : AutoCloseable {
     private var generation = 0L
     private var state: InstrumentNavigationState? = null
     private var latest: Bitmap? = null
+    private var map: Bitmap? = null
+    private var mapAt = -1L
     private var revision = 0L
     private var renderedRevision = -1L
 
@@ -36,12 +38,24 @@ class InstrumentRenderController : AutoCloseable {
         require(value.routeSource == InstrumentRouteSource.SIMULATION ||
             value.routeSource == InstrumentRouteSource.UNKNOWN)
         // Never expose an old frame after a source/profile transition.
-        if (state?.routeSource != value.routeSource || state?.profile != value.profile) {
+        if (state?.routeSource != value.routeSource || state?.profile != value.profile ||
+            state?.routePoints != value.routePoints || state?.night != value.night ||
+            state?.expandMap != value.expandMap || state?.positionReliable != value.positionReliable) {
+            map?.recycle(); map = null; mapAt = -1L
             generation++
             latest?.recycle()
             latest = null
         }
         state = value.copy(routePoints = value.routePoints.toList())
+        revision++
+    }
+
+    /** Copies caller-owned map; no mutable bitmap crosses threads. */
+    fun submitMap(value: Bitmap?, capturedAtMs: Long = -1L) = synchronized(lock) {
+        check(!closed)
+        val copy = value?.takeIf { !it.isRecycled && state?.routeSource == InstrumentRouteSource.SIMULATION }
+            ?.copy(Bitmap.Config.ARGB_8888, false)
+        map?.recycle(); map = copy; mapAt = capturedAtMs
         revision++
     }
 
@@ -63,16 +77,16 @@ class InstrumentRenderController : AutoCloseable {
         }
     }
 
-    private data class Work(val state: InstrumentNavigationState, val generation: Long, val revision: Long)
+    private data class Work(val state: InstrumentNavigationState, val generation: Long, val revision: Long, val map: Bitmap?)
 
     private fun renderPending() {
         val work = synchronized(lock) {
             if (closed || !_diagnostics.value.running || revision == renderedRevision) null
-            else state?.let { Work(it, generation, revision) }
+            else state?.let { Work(it, generation, revision, map?.takeIf { SystemClock.elapsedRealtime() - mapAt in 0L..5000L }?.copy(Bitmap.Config.ARGB_8888, false)) }
         } ?: return
         val started = SystemClock.elapsedRealtime()
         val frame = try {
-            renderer.render(work.state)
+            renderer.render(work.state, work.map)
         } catch (e: Exception) {
             synchronized(lock) {
                 if (!closed && generation == work.generation && _diagnostics.value.running) {
@@ -83,6 +97,8 @@ class InstrumentRenderController : AutoCloseable {
                 }
             }
             return
+        } finally {
+            work.map?.recycle()
         }
         synchronized(lock) {
             if (closed || generation != work.generation || !_diagnostics.value.running) {
@@ -116,6 +132,7 @@ class InstrumentRenderController : AutoCloseable {
         job?.cancel()
         job = null
         state = null
+        map?.recycle(); map = null; mapAt = -1L
         latest?.recycle()
         latest = null
         renderedRevision = -1L
