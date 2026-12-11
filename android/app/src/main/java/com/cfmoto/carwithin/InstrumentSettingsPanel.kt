@@ -57,6 +57,15 @@ fun InstrumentSettingsPanel() {
             Text("Safe area guide (preview only)")
             Switch(checked = settings.showSafeArea, onCheckedChange = InstrumentPreferences::setShowSafeArea)
         }
+        Text("Map performance", style = MaterialTheme.typography.titleMedium)
+        InstrumentMapPerformance.values().forEach { mode ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RadioButton(selected = settings.mapPerformance == mode,
+                    onClick = { InstrumentPreferences.setMapPerformance(mode) })
+                Text("${mode.label} · ${mode.fps} FPS", modifier = Modifier.padding(top = 12.dp))
+            }
+        }
+        Text("Target maximum only. Actual frame rate depends on rendering time.", style = MaterialTheme.typography.bodySmall)
         Text("Vehicle telemetry and display geometry are not yet verified.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { confirmReset = true }) { Text("Reset settings") }
     }
