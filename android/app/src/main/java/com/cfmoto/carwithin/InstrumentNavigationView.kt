@@ -82,12 +82,12 @@ class InstrumentNavigationRenderer {
         val muted=color(if(s.night) "#A5AFAC" else "#58635E")
         val gold=color(if(s.night) "#D8B57B" else "#926329")
         val red=color(if(s.night) "#FF796B" else "#B52E26")
-        c.drawColor(Color.BLACK)
+        fill(Color.BLACK); c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
         val outputScale=min(width.toFloat()/d.widthPx,height.toFloat()/d.heightPx)
         val scale=min(d.safeHalfWidth/230.4,d.safeHalfHeight/230.4).toFloat()*outputScale
         c.save(); c.translate((width-d.widthPx*outputScale)/2+d.centerX.toFloat()*outputScale,(height-d.heightPx*outputScale)/2+d.centerY.toFloat()*outputScale); c.scale(scale,scale); c.translate(-272f,-256f)
         val clip=Path(); if(d.shape==InstrumentShape.CIRCULAR) clip.addCircle(272f,256f,230.4f,Path.Direction.CW) else clip.addRect(41.6f,25.6f,502.4f,486.4f,Path.Direction.CW)
-        c.clipPath(clip); c.drawColor(bg)
+        c.clipPath(clip); fill(bg); c.drawRect(0f, 0f, 544f, 512f, p)
         val v=s.vehicle
         val compatible=v.profileId==s.profile.id && v.mode==s.mode && !(s.mode==TelemetryMode.REAL && s.profile.previewOnly)
         fun <T> read(r: TelemetryReading<T>): T? = if(compatible && r.quality==TelemetryQuality.VALID) r.value else null
