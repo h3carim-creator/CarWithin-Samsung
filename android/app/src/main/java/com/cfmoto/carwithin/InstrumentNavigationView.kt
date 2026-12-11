@@ -174,8 +174,18 @@ class InstrumentNavigationRenderer {
             box(c,147f,348f,397f,369f,bg)
             text(c,"SIMULATION · PREVIEW ONLY",272f,362f,11f,gold,245f,true)
             if(map!=null && !map.isRecycled) {
-                box(c,105f,bottom-14f,439f,bottom,bg)
-                text(c,"OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors",272f,bottom-4f,8f,fg,330f)
+                val credit = "OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors"
+                fill(Color.WHITE)
+                p.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                p.textAlign = Paint.Align.CENTER
+                p.textSize = 9f
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2.5f
+                p.color = Color.BLACK
+                c.drawText(credit,272f,bottom-4f,p)
+                p.style = Paint.Style.FILL
+                p.color = Color.WHITE
+                c.drawText(credit,272f,bottom-4f,p)
             }
         }
         val reliable=accepted && s.positionReliable && s.guidanceStatus==InstrumentGuidanceStatus.NAVIGATING
