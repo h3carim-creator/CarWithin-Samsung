@@ -17,7 +17,20 @@ class InstrumentRenderController : AutoCloseable {
         val targetFps: Int = 2,
         val frameAllocations: Long = 0,
         val frameReuses: Long = 0,
-        val peakRenderMs: Long = 0
+        val peakRenderMs: Long = 0,
+        val startedAt: Long = -1L,
+        val endedAt: Long = -1L,
+        val longestGapMs: Long = 0,
+        val lastSuccessAt: Long = -1L,
+        val discarded: Long = 0,
+        val renderErrors: Long = 0,
+        val interrupted: Long = 0,
+        val screenOff: Boolean = false,
+        val offSince: Long = -1L,
+        val offMs: Long = 0,
+        val offFrames: Long = 0,
+        val history: Map<Long, Long> = emptyMap(),
+        val screenEvents: List<String> = emptyList()
     )
 
     private val lock = Any()
@@ -28,6 +41,7 @@ class InstrumentRenderController : AutoCloseable {
     private var job: Job? = null
     private var closed = false
     private var generation = 0L
+    private var session = 0L
     private var state: InstrumentNavigationState? = null
     private var latest: Bitmap? = null
     private var spare: Bitmap? = null
@@ -62,7 +76,10 @@ class InstrumentRenderController : AutoCloseable {
         check(!closed)
         val copy = value?.takeIf { !it.isRecycled && state?.routeSource == InstrumentRouteSource.SIMULATION }
             ?.copy(Bitmap.Config.ARGB_8888, false)
-        map?.recycle(); map = copy; mapAt = capturedAtMs
+        if (copy == null && map != null) {
+            generation++; latest?.recycle(); latest = null
+        }
+        map?.recycle(); map = copy; mapAt = if (copy == null) -1L else capturedAtMs
         revision++
     }
 
@@ -73,14 +90,16 @@ class InstrumentRenderController : AutoCloseable {
         if (job?.isActive == true) return@synchronized
         generation++
         renderedRevision = -1L
-        _diagnostics.value = Diagnostics(running = true, targetFps = fps)
+        session++
+        val token = session
+        _diagnostics.value = Diagnostics(running = true, targetFps = fps, startedAt = SystemClock.elapsedRealtime())
         val interval = 1000L / fps
         job = scope.launch {
             while (isActive) {
                 val started = SystemClock.elapsedRealtime()
-                try { renderPending() } catch (e: Exception) {
+                try { renderPending(token) } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    synchronized(lock) { latest?.recycle(); latest = null; _diagnostics.value = _diagnostics.value.copy(error = e.message, lastFrameAtMs = null) }
+                    synchronized(lock) { if (session == token && _diagnostics.value.running) { latest?.recycle(); latest = null; _diagnostics.value = _diagnostics.value.copy(error = e.message, lastFrameAtMs = null, renderErrors = _diagnostics.value.renderErrors + 1) } }
                 }
                 delay((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L))
             }
@@ -89,12 +108,12 @@ class InstrumentRenderController : AutoCloseable {
 
     private data class Work(val state: InstrumentNavigationState, val generation: Long, val revision: Long, val map: Bitmap?, val mapAt: Long, val target: Bitmap)
 
-    private fun renderPending() {
+    private fun renderPending(token: Long) {
         val work = synchronized(lock) {
-            if (closed || !_diagnostics.value.running || rendering) return
+            if (closed || session != token || !_diagnostics.value.running || rendering) return
             val now = SystemClock.elapsedRealtime()
             if (map != null && now - mapAt !in 0L..5000L) {
-                map?.recycle(); map = null; mapAt = -1L; revision++
+                map?.recycle(); map = null; mapAt = -1L; revision++; generation++; latest?.recycle(); latest = null
             }
             if (revision == renderedRevision) return
             val snapshot = state ?: return
@@ -113,8 +132,8 @@ class InstrumentRenderController : AutoCloseable {
             Work(snapshot, generation, revision, mapCopy, mapAt, target)
         }
         val started = SystemClock.elapsedRealtime()
-        var failure: String? = null
-        try { renderer.renderInto(work.state, work.map, work.target) }
+        var failure: String? = "Render did not complete"
+        try { renderer.renderInto(work.state, work.map, work.target); failure = null }
         catch (e: Exception) { failure = e.message ?: e.javaClass.simpleName }
         finally {
             work.map?.recycle()
@@ -124,17 +143,24 @@ class InstrumentRenderController : AutoCloseable {
                 if (closed || generation != work.generation || !_diagnostics.value.running ||
                     (work.map != null && now - work.mapAt !in 0L..5000L)) {
                     work.target.recycle()
+                    if (session == token && _diagnostics.value.running) _diagnostics.value = _diagnostics.value.copy(discarded = _diagnostics.value.discarded + 1)
                 } else if (failure != null) {
                     work.target.recycle(); latest?.recycle(); latest = null
-                    _diagnostics.value = _diagnostics.value.copy(error = failure, lastFrameAtMs = null)
+                    _diagnostics.value = _diagnostics.value.copy(error = failure, lastFrameAtMs = null, renderErrors = _diagnostics.value.renderErrors + 1)
                 } else {
                     spare?.recycle(); spare = latest; latest = work.target
                     latestMapAt = if (work.map != null) work.mapAt else -1L
                     renderedRevision = work.revision
                     val elapsed = now - started
+                    val old = _diagnostics.value
+                    val minute = (now - old.startedAt) / 60000L
+                    val history = (old.history + (minute to ((old.history[minute] ?: 0L) + 1L))).filterKeys { it >= minute - 179L }
                     _diagnostics.value = _diagnostics.value.copy(frames = _diagnostics.value.frames + 1,
                         lastRenderMs = elapsed, peakRenderMs = maxOf(_diagnostics.value.peakRenderMs, elapsed),
-                        lastFrameAtMs = now, error = null)
+                        lastFrameAtMs = now, error = null, lastSuccessAt = now,
+                        longestGapMs = maxOf(old.longestGapMs, now - maxOf(old.startedAt, old.lastSuccessAt)),
+                        offFrames = old.offFrames + if (old.screenOff) 1 else 0,
+                        history = history)
                 }
             }
         }
@@ -148,6 +174,23 @@ class InstrumentRenderController : AutoCloseable {
         else latest?.copy(Bitmap.Config.ARGB_8888, false)
     }
 
+    fun screenChanged(off: Boolean) = synchronized(lock) {
+        val d = _diagnostics.value
+        if (!d.running || d.screenOff == off) return@synchronized
+        val now = SystemClock.elapsedRealtime()
+        _diagnostics.value = d.copy(screenOff = off, offSince = if (off) now else -1L,
+            offMs = d.offMs + if (d.screenOff) now - d.offSince else 0L,
+            screenEvents = (d.screenEvents + "${now - d.startedAt} ms: ${if (off) "OFF" else "ON"}").takeLast(100))
+    }
+
+    // Recover without resetting the session history.
+    fun invalidateState() = synchronized(lock) {
+        generation++; revision++; state = null
+        latest?.recycle(); latest = null
+        map?.recycle(); map = null; mapAt = -1L
+        _diagnostics.value = _diagnostics.value.copy(lastFrameAtMs = null, interrupted = _diagnostics.value.interrupted + 1)
+    }
+
     /** Stops publication immediately; an in-flight render may finish and is discarded. */
     fun stop() = synchronized(lock) {
         generation++
@@ -159,7 +202,14 @@ class InstrumentRenderController : AutoCloseable {
         latest = null
         spare?.recycle(); spare = null; latestMapAt = -1L
         renderedRevision = -1L
-        _diagnostics.value = _diagnostics.value.copy(running = false, lastFrameAtMs = null)
+        val d = _diagnostics.value
+        if (d.running) {
+            val now = SystemClock.elapsedRealtime()
+            _diagnostics.value = d.copy(running = false, endedAt = now, lastFrameAtMs = null,
+                longestGapMs = maxOf(d.longestGapMs, now - maxOf(d.startedAt, d.lastSuccessAt)),
+                offMs = d.offMs + if (d.screenOff) now - d.offSince else 0L,
+                offSince = -1L, screenOff = false)
+        }
     }
 
     override fun close() {
