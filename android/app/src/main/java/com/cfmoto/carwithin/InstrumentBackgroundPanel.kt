@@ -1,6 +1,9 @@
 package com.cfmoto.carwithin
 
 import android.graphics.Bitmap
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -20,6 +23,7 @@ import java.util.Locale
 /** UI observer only. The service owns rendering and its lifecycle. */
 @Composable
 fun InstrumentBackgroundPanel() {
+    val context = LocalContext.current
     val lifecycle = (LocalContext.current as LifecycleOwner).lifecycle
     val running by NavigationService.instrumentRunning.collectAsState()
     val gps by NavigationService.running.collectAsState()
@@ -93,6 +97,29 @@ fun InstrumentBackgroundPanel() {
         Text("Buffer reuse: ${if (total > 0) String.format(Locale.US, "%.2f%%", diagnostics.frameReuses * 100.0 / total) else "—"}")
         Text("Last render: ${diagnostics.lastRenderMs} ms · peak: ${diagnostics.peakRenderMs} ms")
         Text("Latest frame age: ${age?.let { "$it ms" } ?: "—"}")
-        Text("Display polling ≤4 FPS. Leaving this panel does not stop the service. Diagnostics reset on stop.", style = MaterialTheme.typography.bodySmall)
+        val d = diagnostics
+        val now = if (d.running) SystemClock.elapsedRealtime() else d.endedAt
+        val runtime = if (d.startedAt >= 0) (now - d.startedAt).coerceAtLeast(0L) else 0L
+        val off = d.offMs + if (d.screenOff && d.offSince >= 0) (now - d.offSince).coerceAtLeast(0L) else 0L
+        val gap = if (d.startedAt >= 0) maxOf(d.longestGapMs, now - maxOf(d.startedAt, d.lastSuccessAt)) else 0L
+        fun rate(count: Long, ms: Long) = if (ms > 0) String.format(Locale.US, "%.2f", count * 1000.0 / ms) else "—"
+        val lastMinute = ((runtime - 1).coerceAtLeast(0L)) / 60000L
+        val history = if (d.startedAt >= 0) (maxOf(0L, lastMinute - 179L)..lastMinute).map { "Minute ${it + 1}: ${d.history[it] ?: 0L}" } else emptyList()
+        val report = listOf("Session runtime: ${runtime / 1000} s", "Target FPS: ${d.targetFps}", "Published frames: ${d.frames}",
+            "Session average FPS: ${rate(d.frames, runtime)}", "Longest gap (including idle): $gap ms",
+            "Screen-off duration: ${off / 1000} s", "Screen-off frames: ${d.offFrames}", "Screen-off FPS: ${rate(d.offFrames, off)}",
+            "Discarded: ${d.discarded}", "Render errors: ${d.renderErrors}", "State interruptions: ${d.interrupted}",
+            "Allocations: ${d.frameAllocations}; reuses: ${d.frameReuses}", "Peak render: ${d.peakRenderMs} ms").joinToString("\n")
+        HorizontalDivider()
+        Text(report)
+        Text("Frame history (last 180 minutes; current minute may be partial)")
+        Text(history.takeLast(10).joinToString("\n"))
+        Text("Screen events (receiver delivery time)")
+        Text(d.screenEvents.takeLast(8).joinToString("\n"))
+        OutlinedButton(onClick = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Instrument diagnostics", report + "\n" + history.joinToString("\n") + "\n" + d.screenEvents.joinToString("\n")))
+        }) { Text("Copy Diagnostics Report") }
+        Text("Display polling ≤4 FPS. Last session retained in memory until next start or process death. Screen events are not lock events.", style = MaterialTheme.typography.bodySmall)
     }
 }
