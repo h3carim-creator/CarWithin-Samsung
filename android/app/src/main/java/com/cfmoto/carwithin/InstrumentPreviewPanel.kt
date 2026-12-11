@@ -5,6 +5,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,7 +89,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
         OutlinedButton(onClick = { backgroundPanel = true }, modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) { Text("Background Rendering Test", color = MaterialTheme.colorScheme.primary) }
         AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot, mapFrame); it.showSafeArea = settings.showSafeArea },
-            modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
+            modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx).clipToBounds())
         if (mapEnabled) {
             Text(if (mapFrame == null) "Map loading / unavailable" else "Live simulation map", style = MaterialTheme.typography.labelSmall)
             mapResult?.let { Text("Snapshot: ${it.renderDurationMs} ms · target ≤${settings.mapPerformance.fps} FPS", style = MaterialTheme.typography.labelSmall) }
