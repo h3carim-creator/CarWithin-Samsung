@@ -30,6 +30,7 @@ fun InstrumentBackgroundPanel() {
     val sim by NavigationSimulator.state.collectAsState()
     val diagnostics by NavigationService.instrumentDiagnostics.collectAsState()
     val error by NavigationService.instrumentError.collectAsState()
+    var wakeLock by rememberSaveable { mutableStateOf(false) }
     var fps by rememberSaveable { mutableStateOf(2) }
     var message by remember { mutableStateOf("") }
     var frame by remember { mutableStateOf<Bitmap?>(null) }
@@ -77,8 +78,13 @@ fun InstrumentBackgroundPanel() {
                     onClick = { fps = option }, enabled = !running, label = { Text("$option FPS") })
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Switch(checked = if (running) diagnostics.wakeRequested else wakeLock,
+                onCheckedChange = { wakeLock = it }, enabled = !running)
+            Text("Partial WakeLock (next session)")
+        }
         Button(onClick = {
-            message = if (NavigationService.startInstrumentRendering(fps)) "Start requested" else "Unable to start background rendering"
+            message = if (NavigationService.startInstrumentRendering(fps, wakeLock)) "Start requested" else "Unable to start background rendering"
         }, enabled = gps && sim.running && !running, modifier = Modifier.fillMaxWidth()) { Text("Start Background Rendering") }
         OutlinedButton(onClick = { NavigationService.stopInstrumentRendering(); message = "Stopped" },
             enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Background Rendering") }
@@ -109,7 +115,11 @@ fun InstrumentBackgroundPanel() {
             "Session average FPS: ${rate(d.frames, runtime)}", "Longest gap (including idle): $gap ms",
             "Screen-off duration: ${off / 1000} s", "Screen-off frames: ${d.offFrames}", "Screen-off FPS: ${rate(d.offFrames, off)}",
             "Discarded: ${d.discarded}", "Render errors: ${d.renderErrors}", "State interruptions: ${d.interrupted}",
-            "Allocations: ${d.frameAllocations}; reuses: ${d.frameReuses}", "Peak render: ${d.peakRenderMs} ms").joinToString("\n")
+            "Allocations: ${d.frameAllocations}; reuses: ${d.frameReuses}", "Peak render: ${d.peakRenderMs} ms",
+            "WakeLock requested: ${d.wakeRequested}", "WakeLock held (last sample): ${d.wakeHeld}", "WakeLock ever held (sampled): ${d.wakeEverHeld}",
+            "CPU suspend estimate: ${d.suspendMs} ms", "Scheduler ticks: ${d.schedulerTicks}", "Scheduler peak delay: ${d.schedulerPeakMs} ms",
+            "State updates: ${d.stateUpdates}; peak gap: ${d.stateGapMs} ms", "Accepted map updates: ${d.mapUpdates}; peak gap: ${d.mapGapMs} ms",
+            "Unchanged frame skips: ${d.unchangedSkips}", "Interactive now: ${context.getSystemService(android.os.PowerManager::class.java).isInteractive}").joinToString("\n")
         HorizontalDivider()
         Text(report)
         Text("Frame history (last 180 minutes; current minute may be partial)")
