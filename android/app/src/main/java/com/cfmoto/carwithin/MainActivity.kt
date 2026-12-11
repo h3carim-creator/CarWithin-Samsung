@@ -297,7 +297,10 @@ class MainActivity : ComponentActivity() {
                     ) {
                         when (visiblePage) {
                             Page.HOME -> {
-                                Button(onClick = { page = Page.INSTRUMENT_PREVIEW }, modifier = Modifier.fillMaxWidth()) { Text("Instrument Preview") }
+                                Button(onClick = { page = Page.INSTRUMENT_PREVIEW }, modifier = Modifier.fillMaxWidth(),
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) {
+                                    Text("Instrument Preview", color = MaterialTheme.colorScheme.onPrimary)
+                                }
                                 if (service == null) Text("正在启动投屏服务…")
                                 else Home(service, state, { page = Page.FULLSCREEN }, visiblePage == page, ::requestScreenCapture)
                             }
