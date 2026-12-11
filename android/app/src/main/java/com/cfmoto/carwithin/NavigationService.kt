@@ -70,9 +70,9 @@ class NavigationService : Service(), LocationListener {
         val instrumentError = _instrumentError.asStateFlow()
 
         // Main-thread UI calls only. Never starts a new location service implicitly.
-        fun startInstrumentRendering(fps: Int = 2): Boolean {
+        fun startInstrumentRendering(fps: Int = 2, wakeLock: Boolean = false): Boolean {
             check(Looper.myLooper() == Looper.getMainLooper())
-            return instance?.startInstrument(fps) ?: false
+            return instance?.startInstrument(fps, wakeLock) ?: false
         }
         fun stopInstrumentRendering() {
             check(Looper.myLooper() == Looper.getMainLooper())
@@ -117,7 +117,23 @@ class NavigationService : Service(), LocationListener {
         }
     }
 
-    private fun startInstrument(fps: Int): Boolean {
+    private var instrumentWakeLock: PowerManager.WakeLock? = null
+    private var wakeRenewAt = 0L
+    private fun renewInstrumentWakeLock() {
+        val wake = instrumentWakeLock ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!wake.isHeld || now >= wakeRenewAt) {
+            wake.acquire(120_000L)
+            wakeRenewAt = now + 60_000L
+        }
+    }
+    private fun releaseInstrumentWakeLock() {
+        val wake = instrumentWakeLock
+        instrumentWakeLock = null
+        wakeRenewAt = 0L
+        try { if (wake?.isHeld == true) wake.release() } catch (e: Exception) { Log.w(TAG, "WakeLock release failed", e) }
+    }
+    private fun startInstrument(fps: Int, wakeLock: Boolean): Boolean {
         if (!_running.value || !NavigationSimulator.isRunning || fps !in 1..10) return false
         if (instrument != null) return true
         _instrumentError.value = null
@@ -125,6 +141,13 @@ class NavigationService : Service(), LocationListener {
             val sync = InstrumentStateSynchronizer(this)
             instrument = sync
             sync.start(fps)
+            if (wakeLock) {
+                instrumentWakeLock = getSystemService(PowerManager::class.java)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarWithin:InstrumentPreview")
+                    .apply { setReferenceCounted(false) }
+                renewInstrumentWakeLock()
+            }
+            sync.powerSample(wakeLock, instrumentWakeLock?.isHeld == true)
             val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             else registerReceiver(screenReceiver, filter)
@@ -138,6 +161,12 @@ class NavigationService : Service(), LocationListener {
                         stopInstrument()
                         break
                     }
+                    try { renewInstrumentWakeLock() } catch (e: Exception) {
+                        stopInstrument()
+                        _instrumentError.value = "WakeLock renewal failed: ${e.message}"
+                        break
+                    }
+                    sync.powerSample(wakeLock, instrumentWakeLock?.isHeld == true)
                     _instrumentDiagnostics.value = sync.diagnostics.value
                     _instrumentError.value = sync.error.value ?: sync.diagnostics.value.error
                     delay(250L)
@@ -153,6 +182,7 @@ class NavigationService : Service(), LocationListener {
     }
 
     private fun stopInstrument() {
+        releaseInstrumentWakeLock()
         _instrumentRunning.value = false
         instrumentJob?.cancel()
         instrumentJob = null
