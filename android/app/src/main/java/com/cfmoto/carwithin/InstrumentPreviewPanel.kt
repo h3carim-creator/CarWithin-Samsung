@@ -19,6 +19,14 @@ import org.maplibre.android.geometry.LatLng
 /** Read-only simulation preview. Never writes to NavigationEngine or ProjectionService. */
 @Composable
 fun InstrumentPreviewPanel(onSettings: () -> Unit) {
+    var backgroundPanel by rememberSaveable { mutableStateOf(false) }
+    if (backgroundPanel) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { backgroundPanel = false }, modifier = Modifier.fillMaxWidth()) { Text("Back to Instrument Preview") }
+            InstrumentBackgroundPanel()
+        }
+        return
+    }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val settings by InstrumentPreferences.state.collectAsState()
@@ -75,6 +83,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
+        OutlinedButton(onClick = { backgroundPanel = true }, modifier = Modifier.fillMaxWidth()) { Text("Background Rendering Test") }
         AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot, mapFrame); it.showSafeArea = settings.showSafeArea },
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
         if (mapEnabled) {
