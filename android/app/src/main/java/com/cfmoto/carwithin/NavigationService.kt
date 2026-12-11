@@ -58,6 +58,29 @@ class NavigationService : Service(), LocationListener {
             controller.applySettings(VoicePreferences.state.value)
             return controller.testVoice()
         }
+        private val _instrumentRunning = MutableStateFlow(false)
+        val instrumentRunning = _instrumentRunning.asStateFlow()
+        private val _instrumentDiagnostics = MutableStateFlow(InstrumentRenderController.Diagnostics())
+        val instrumentDiagnostics = _instrumentDiagnostics.asStateFlow()
+        private val _instrumentError = MutableStateFlow<String?>(null)
+        val instrumentError = _instrumentError.asStateFlow()
+
+        // Main-thread UI calls only. Never starts a new location service implicitly.
+        fun startInstrumentRendering(fps: Int = 2): Boolean {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return instance?.startInstrument(fps) ?: false
+        }
+        fun stopInstrumentRendering() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            instance?.stopInstrument()
+        }
+        // Caller owns this preview-only bitmap. Not a projection source.
+        fun copyInstrumentFrame(): android.graphics.Bitmap? {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            if (!_instrumentRunning.value || !NavigationSimulator.isRunning) return null
+            return instance?.instrument?.copyLatestFrame()
+        }
+
         private var originalDestination: org.maplibre.android.geometry.LatLng? = null
 
         fun setNavigationDestination(destination: org.maplibre.android.geometry.LatLng?) {
@@ -77,6 +100,49 @@ class NavigationService : Service(), LocationListener {
     private val rerouter = NavigationRerouter(serviceScope)
     private var voice: NavigationVoice? = null
     private var voiceJob: Job? = null
+
+    private var instrument: InstrumentStateSynchronizer? = null
+    private var instrumentJob: Job? = null
+
+    private fun startInstrument(fps: Int): Boolean {
+        if (!_running.value || !NavigationSimulator.isRunning || fps !in 1..10) return false
+        if (instrument != null) return true
+        _instrumentError.value = null
+        try {
+            val sync = InstrumentStateSynchronizer(this)
+            instrument = sync
+            sync.start(fps)
+            _instrumentRunning.value = true
+            instrumentJob = serviceScope.launch {
+                while (isActive) {
+                    if (!NavigationSimulator.isRunning || !_running.value) {
+                        stopInstrument()
+                        break
+                    }
+                    _instrumentDiagnostics.value = sync.diagnostics.value
+                    _instrumentError.value = sync.error.value ?: sync.diagnostics.value.error
+                    delay(250L)
+                }
+            }
+            return true
+        } catch (e: Exception) {
+            stopInstrument()
+            _instrumentError.value = e.message ?: "Instrument start failed"
+            Log.w(TAG, "Instrument start failed", e)
+            return false
+        }
+    }
+
+    private fun stopInstrument() {
+        _instrumentRunning.value = false
+        instrumentJob?.cancel()
+        instrumentJob = null
+        val sync = instrument
+        instrument = null
+        try { sync?.close() } catch (e: Exception) { Log.w(TAG, "Instrument cleanup failed", e) }
+        _instrumentDiagnostics.value = InstrumentRenderController.Diagnostics()
+        _instrumentError.value = null
+    }
 
     private fun startVoice() {
         if (voice != null) return
@@ -157,7 +223,8 @@ class NavigationService : Service(), LocationListener {
             )
             NavigationStatus.IDLE -> _status.value
         }
-        val message = if (NavigationSimulator.isRunning) "【模擬】$guidance" else guidance
+        val message = (if (NavigationSimulator.isRunning) "【模擬】$guidance" else guidance) +
+            if (_instrumentRunning.value) " | Instrument preview" else ""
         if (message == lastNotification) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, createNotification(message))
@@ -349,6 +416,7 @@ class NavigationService : Service(), LocationListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
+        stopInstrument()
         if (instance === this) instance = null
         voiceJob?.cancel()
         voiceJob = null
