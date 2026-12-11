@@ -17,29 +17,26 @@ class InstrumentFrameRenderer : AutoCloseable {
      */
     @Synchronized
     fun render(state: InstrumentNavigationState, mapBitmap: Bitmap? = null): Bitmap {
-        check(!closed) { "Frame renderer is closed" }
-        require(state.previewOnly && state.mode == TelemetryMode.PREVIEW) {
-            "Only preview frames are enabled at this stage"
-        }
-        require(state.routeSource == InstrumentRouteSource.SIMULATION ||
-            state.routeSource == InstrumentRouteSource.UNKNOWN) { "Real route not allowed in preview renderer" }
-        val display = state.profile.display
-        val width = display.widthPx
-        val height = display.heightPx
-        require(width in 1..2048 && height in 1..2048) { "Invalid frame dimensions" }
-        val map = mapBitmap?.takeIf {
-            state.routeSource == InstrumentRouteSource.SIMULATION && !it.isRecycled
-        }
-        val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(frame)
-            canvas.drawColor(Color.BLACK)
-            renderer.draw(canvas, width, height, state, map)
-            return frame
-        } catch (failure: Throwable) {
-            frame.recycle()
-            throw failure
-        }
+        val d = state.profile.display
+        require(d.widthPx in 1..2048 && d.heightPx in 1..2048)
+        val frame = Bitmap.createBitmap(d.widthPx, d.heightPx, Bitmap.Config.ARGB_8888)
+        try { renderInto(state, mapBitmap, frame); return frame }
+        catch (failure: Throwable) { frame.recycle(); throw failure }
+    }
+
+    /** Caller exclusively owns target during rendering. */
+    @Synchronized
+    fun renderInto(state: InstrumentNavigationState, mapBitmap: Bitmap?, target: Bitmap) {
+        check(!closed)
+        require(state.previewOnly && state.mode == TelemetryMode.PREVIEW)
+        require(state.routeSource == InstrumentRouteSource.SIMULATION || state.routeSource == InstrumentRouteSource.UNKNOWN)
+        val d = state.profile.display
+        require(d.widthPx in 1..2048 && d.heightPx in 1..2048)
+        require(!target.isRecycled && target.isMutable && target.config == Bitmap.Config.ARGB_8888 && target.width == d.widthPx && target.height == d.heightPx)
+        val map = mapBitmap?.takeIf { state.routeSource == InstrumentRouteSource.SIMULATION && !it.isRecycled }
+        val canvas = Canvas(target)
+        canvas.drawColor(Color.BLACK)
+        renderer.draw(canvas, target.width, target.height, state, map)
     }
 
     /** Returned frames remain caller-owned after close. */
