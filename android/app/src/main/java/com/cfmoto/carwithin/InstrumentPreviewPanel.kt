@@ -22,7 +22,8 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     var backgroundPanel by rememberSaveable { mutableStateOf(false) }
     if (backgroundPanel) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { backgroundPanel = false }, modifier = Modifier.fillMaxWidth()) { Text("Back to Instrument Preview") }
+            OutlinedButton(onClick = { backgroundPanel = false }, modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) { Text("Back to Instrument Preview", color = MaterialTheme.colorScheme.primary) }
             InstrumentBackgroundPanel()
         }
         return
@@ -82,8 +83,10 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     val mapFrame = mapResult?.bitmap
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("SIMULATION — PHONE PREVIEW ONLY", color = MaterialTheme.colorScheme.error)
-        Button(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Instrument Settings") }
-        OutlinedButton(onClick = { backgroundPanel = true }, modifier = Modifier.fillMaxWidth()) { Text("Background Rendering Test") }
+        Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Text("Instrument Settings", color = MaterialTheme.colorScheme.onPrimary) }
+        OutlinedButton(onClick = { backgroundPanel = true }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) { Text("Background Rendering Test", color = MaterialTheme.colorScheme.primary) }
         AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot, mapFrame); it.showSafeArea = settings.showSafeArea },
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx))
         if (mapEnabled) {
