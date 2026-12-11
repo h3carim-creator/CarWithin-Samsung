@@ -53,10 +53,9 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
                     if (e is CancellationException) throw e
                     // Fail closed: discard any previously published frame.
                     maps.reset()
-                    controller.stop()
+                    controller.invalidateState()
                     _snapshot.value = null
                     _error.value = e.message ?: e.javaClass.simpleName
-                    controller.start(fps)
                 }
                 delay(250L)
             }
@@ -104,6 +103,8 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         if ((current.routeSource == InstrumentRouteSource.SIMULATION) != NavigationSimulator.isRunning) return null
         return controller.copyLatestFrame()
     }
+
+    fun screenChanged(off: Boolean) { checkMain(); controller.screenChanged(off) }
 
     fun stop() {
         checkMain()
