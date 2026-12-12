@@ -130,22 +130,23 @@ private fun rememberInstrumentMapFrame(
     val latestSpeed by rememberUpdatedState(navigationSpeedKmh)
     val latestPerformance by rememberUpdatedState(performance)
     val night = snapshot.night
-    val camera = remember(enabled) { InstrumentCameraPolicy() }
+    val session = NavigationEngines.simulation.sessionId
+    val camera = remember(enabled, session) { InstrumentCameraPolicy() }
     val route = snapshot.routePoints
     val expanded = snapshot.expandMap
     val reliable = snapshot.positionReliable
-    var frame by remember(enabled, route, expanded, reliable, night) {
+    var frame by remember(enabled, session, route, expanded, reliable, night) {
         mutableStateOf<InstrumentMapRenderer.Result.Ready?>(null)
     }
-    var lastPosition by remember(enabled) { mutableStateOf<InstrumentPosition?>(null) }
-    var lastBearing by remember(enabled) { mutableStateOf(0.0) }
+    var lastPosition by remember(enabled, session) { mutableStateOf<InstrumentPosition?>(null) }
+    var lastBearing by remember(enabled, session) { mutableStateOf(0.0) }
     SideEffect {
         if (enabled && snapshot.positionReliable) {
             snapshot.position?.let { lastPosition = it }
             snapshot.bearing?.let { lastBearing = it.toDouble() }
         }
     }
-    LaunchedEffect(enabled, route, expanded, reliable, night, lifecycle) {
+    LaunchedEffect(enabled, session, route, expanded, reliable, night, lifecycle) {
         if (!enabled || route.isEmpty()) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val renderer = InstrumentMapRenderer(context)
@@ -153,7 +154,7 @@ private fun rememberInstrumentMapFrame(
                 while (true) {
                     val state = latest
                     val position = if (state.positionReliable) state.position else lastPosition
-                    if (NavigationSimulator.isRunning && state.previewOnly &&
+                    if (session == NavigationEngines.simulation.sessionId && NavigationSimulator.isRunning && state.previewOnly &&
                         state.routeSource == InstrumentRouteSource.SIMULATION &&
                         state.routePoints == route && state.expandMap == expanded &&
                         state.positionReliable == reliable && position != null &&
@@ -166,7 +167,7 @@ private fun rememberInstrumentMapFrame(
                             heading = state.bearing, performance = latestPerformance)
                         renderer.render(request) { result ->
                             val current = latest
-                            if (NavigationSimulator.isRunning && current.routePoints == route &&
+                            if (session == NavigationEngines.simulation.sessionId && NavigationSimulator.isRunning && current.routePoints == route &&
                                 current.expandMap == expanded && current.positionReliable == reliable && current.night == night &&
                                 current.routeSource == InstrumentRouteSource.SIMULATION) {
                                 if (result is InstrumentMapRenderer.Result.Ready) frame = result
@@ -184,7 +185,7 @@ private fun rememberInstrumentMapFrame(
     }
     // Never recycle a bitmap that may still be referenced by Android's drawing pipeline.
     // Replaced frames become eligible for GC after the View releases its reference.
-    return frame?.takeIf { enabled && NavigationSimulator.isRunning && !it.bitmap.isRecycled }
+    return frame?.takeIf { enabled && session == NavigationEngines.simulation.sessionId && NavigationSimulator.isRunning && !it.bitmap.isRecycled }
 }
 
 /** Preview camera policy; GPS speed is used only for map scale. */
