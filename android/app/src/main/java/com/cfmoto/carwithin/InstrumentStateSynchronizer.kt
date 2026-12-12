@@ -15,10 +15,12 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val controller = InstrumentRenderController()
     private val maps = InstrumentBackgroundMap(app, controller)
+    private var sessionId = -1L
+    private fun sessionValid() = NavigationSimulator.isRunning && sessionId == NavigationEngines.simulation.sessionId
     private var fault = InstrumentFault.NONE
     fun setFault(value: InstrumentFault) {
         checkMain()
-        if (closed || !NavigationSimulator.isRunning || fault == value) return
+        if (closed || !sessionValid() || fault == value) return
         fault = value
         controller.freezePublishing(value == InstrumentFault.FRAME)
         maps.setFault(value)
@@ -39,10 +41,12 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         check(!closed)
         require(fps in 1..10)
         if (job?.isActive == true) return
+        check(NavigationSimulator.isRunning)
+        sessionId = NavigationEngines.simulation.sessionId
         InstrumentPreferences.initialize(app)
         controller.start(fps)
         mapJob = scope.launch {
-            while (isActive) {
+            while (isActive && sessionValid()) {
                 try { maps.tick(_snapshot.value) } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     maps.reset()
@@ -51,7 +55,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
             }
         }
         job = scope.launch {
-            while (isActive) {
+            while (isActive && sessionValid()) {
                 try {
                     if (fault == InstrumentFault.STATE) { delay(250L); continue }
                     val value = buildSnapshot()
@@ -108,13 +112,14 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
     /** Main-thread consumer owns the returned bitmap. Never use for vehicle output. */
     fun copyLatestFrame(): android.graphics.Bitmap? {
         checkMain()
+        if (!sessionValid()) return null
         val current = _snapshot.value ?: return null
         if ((current.routeSource == InstrumentRouteSource.SIMULATION) != NavigationSimulator.isRunning) return null
         return controller.copyLatestFrame()
     }
 
-    fun hasFreshFrame(): Boolean = controller.hasFreshFrame()
-    fun workerAlive(): Boolean = controller.workerAlive() && job?.isActive == true && mapJob?.isActive == true
+    fun hasFreshFrame(): Boolean = sessionValid() && controller.hasFreshFrame()
+    fun workerAlive(): Boolean = sessionValid() && controller.workerAlive() && job?.isActive == true && mapJob?.isActive == true
 
     fun powerSample(requested: Boolean, held: Boolean) { checkMain(); controller.powerSample(requested, held) }
 
@@ -122,6 +127,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
 
     fun stop() {
         checkMain()
+        sessionId = -1L
         fault = InstrumentFault.NONE
         controller.freezePublishing(false)
         maps.setFault(InstrumentFault.NONE)
