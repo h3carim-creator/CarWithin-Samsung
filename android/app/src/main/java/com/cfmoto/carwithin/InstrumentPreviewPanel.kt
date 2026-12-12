@@ -20,6 +20,11 @@ import org.maplibre.android.geometry.LatLng
 /** Read-only simulation preview. Never writes to NavigationEngine or ProjectionService. */
 @Composable
 fun InstrumentPreviewPanel(onSettings: () -> Unit) {
+    var gatePanel by rememberSaveable { mutableStateOf(false) }
+    if (gatePanel) {
+        RealInstrumentGateTestPanel(onBack = { gatePanel = false })
+        return
+    }
     var backgroundPanel by rememberSaveable { mutableStateOf(false) }
     if (backgroundPanel) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,6 +93,8 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) { Text("Instrument Settings", color = MaterialTheme.colorScheme.onPrimary) }
         OutlinedButton(onClick = { backgroundPanel = true }, modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) { Text("Background Rendering Test", color = MaterialTheme.colorScheme.primary) }
+        OutlinedButton(onClick = { gatePanel = true }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)) { Text("REAL-only Gate Test", color = MaterialTheme.colorScheme.primary) }
         AndroidView(factory = { InstrumentNavigationView(it) }, update = { it.submit(snapshot, mapFrame); it.showSafeArea = settings.showSafeArea },
             modifier = Modifier.fillMaxWidth().aspectRatio(profile.display.widthPx.toFloat() / profile.display.heightPx).clipToBounds())
         if (mapEnabled) {
