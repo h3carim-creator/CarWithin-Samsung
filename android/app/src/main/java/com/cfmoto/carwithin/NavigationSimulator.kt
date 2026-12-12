@@ -80,7 +80,7 @@ object NavigationSimulator {
         val distances = DoubleArray(newRoute.points.size)
         for (i in 1 until distances.size) distances[i] = distances[i-1] + distanceBetween(newRoute.points[i-1], newRoute.points[i])
         require(distances.last().isFinite() && distances.last() > 0)
-        NavigationEngine.start(newRoute)
+        NavigationEngines.simulation.start(newRoute)
         route = newRoute
         cumulativeDistances = distances
         totalDistance = distances.last()
@@ -115,6 +115,7 @@ object NavigationSimulator {
 
         check(NavigationService.running.value) { "請先啟動獨立 GPS" }
         require(newRoute.points.size >= 2)
+        check(NavigationEngines.real.state.value.status == NavigationStatus.IDLE) { "Stop real navigation first" }
 
         stop()
 
@@ -152,7 +153,7 @@ object NavigationSimulator {
 
         val previous = _state.value
 
-        NavigationEngine.start(newRoute)
+        NavigationEngines.simulation.start(newRoute)
 
         _state.value = SimulatorState(
             running = true,
@@ -216,7 +217,7 @@ object NavigationSimulator {
 
         if (wasRunning || previous.finished) {
 
-            NavigationEngine.stop()
+            NavigationEngines.simulation.stop()
         }
 
         _state.value = SimulatorState(
@@ -431,7 +432,7 @@ object NavigationSimulator {
 
                         _location.value = null
 
-                        NavigationEngine
+                        NavigationEngines.simulation
                             .onLocationUnavailable()
                     }
                 }
@@ -468,7 +469,7 @@ object NavigationSimulator {
 
             if (
                 reachedEnd &&
-                NavigationEngine.state.value.arrived
+                NavigationEngines.simulation.state.value.arrived
             ) {
 
                 _state.value = _state.value.copy(
@@ -535,7 +536,7 @@ object NavigationSimulator {
         _location.value =
             simulatedLocation
 
-        NavigationEngine.updateLocation(
+        NavigationEngines.simulation.updateLocation(
             simulatedLocation
         )
     }
