@@ -123,6 +123,7 @@ object NavigationSimulator {
         require(newRoute.points.size >= 2)
         check(NavigationEngines.real.state.value.status == NavigationStatus.IDLE) { "Stop real navigation first" }
 
+        NavigationService.beforeSimulationStart()
         stop()
 
         route = newRoute

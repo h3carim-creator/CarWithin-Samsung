@@ -57,7 +57,28 @@ class NavigationService : Service(), LocationListener {
         }
         internal fun stopGpsObservation() {
             check(Looper.myLooper() == Looper.getMainLooper())
-            instance?.endGpsObservation("USER_STOP")
+            instance?.endGpsObservation(GpsObservationStop.USER_STOPPED)
+        }
+        private var savedGpsHistory = ""
+        internal fun gpsReportNow(): String {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return instance?.gpsObservation?.report() ?: _gpsObservationReport.value
+        }
+        internal fun gpsHistoryNow(): String {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return instance?.gpsObservation?.fullHistory() ?: savedGpsHistory
+        }
+        internal fun clearGpsReport() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            if (!_gpsObservationRunning.value) { _gpsObservationReport.value = "Not run"; savedGpsHistory = "" }
+        }
+        internal fun beforeSimulationStart() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            instance?.endGpsObservation(GpsObservationStop.SIMULATION_STARTED)
+        }
+        internal fun beforeGpsServiceStop() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            instance?.endGpsObservation(GpsObservationStop.GPS_SERVICE_STOPPED)
         }
         internal fun currentRealRerouting(): ReroutingState? {
             check(Looper.myLooper() == Looper.getMainLooper())
@@ -150,12 +171,12 @@ class NavigationService : Service(), LocationListener {
             _gpsObservationReport.value = observation.report()
             return true
         } catch (e: Exception) {
-            endGpsObservation("START_FAILED")
+            endGpsObservation(GpsObservationStop.START_FAILED)
             _gpsObservationReport.value = "Observation start failed: ${e.javaClass.simpleName}"
             return false
         }
     }
-    private fun endGpsObservation(reason: String) {
+    private fun endGpsObservation(reason: GpsObservationStop) {
         val observation = gpsObservation
         gpsObservation = null
         _gpsObservationRunning.value = false
@@ -164,7 +185,7 @@ class NavigationService : Service(), LocationListener {
             try { unregisterReceiver(gpsScreenReceiver) } catch (e: Exception) { Log.w(TAG, "GPS receiver cleanup failed", e) }
             gpsReceiverRegistered = false
         }
-        if (observation != null) _gpsObservationReport.value = observation.report()
+        if (observation != null) { savedGpsHistory = observation.fullHistory(); _gpsObservationReport.value = observation.report() }
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val rerouter = NavigationRerouter(serviceScope)
@@ -202,6 +223,7 @@ class NavigationService : Service(), LocationListener {
     private fun startInstrument(fps: Int, wakeLock: Boolean): Boolean {
         if (!_running.value || !NavigationSimulator.isRunning || fps !in 1..10) return false
         if (instrument != null) return true
+        endGpsObservation(GpsObservationStop.INSTRUMENT_STARTED)
         _instrumentError.value = null
         try {
             val sync = InstrumentStateSynchronizer(this)
@@ -322,8 +344,9 @@ class NavigationService : Service(), LocationListener {
         override fun run() {
             if (!_running.value) return
             if (gpsObservation != null) {
-                if (NavigationSimulator.isRunning || _instrumentRunning.value) endGpsObservation("SIMULATION_OR_PREVIEW_STARTED")
-                else { gpsObservation?.tick(); gpsObservation?.let { _gpsObservationReport.value = it.report() } }
+                if (NavigationSimulator.isRunning) endGpsObservation(GpsObservationStop.SIMULATION_STARTED)
+                else if (_instrumentRunning.value) endGpsObservation(GpsObservationStop.INSTRUMENT_STARTED)
+                else try { gpsObservation?.tick() } catch (e: Exception) { Log.w(TAG, "GPS diagnostics tick failed", e); endGpsObservation(GpsObservationStop.INTERNAL_ERROR) }
             }
             val now = SystemClock.elapsedRealtimeNanos()
             val reference = maxOf(lastValidFixNanos, waitingSinceNanos)
@@ -469,10 +492,12 @@ class NavigationService : Service(), LocationListener {
         val reason = GpsInputPolicy.reject(_running.value, providerEnabled, location.provider,
             location.isFromMockProvider, nowNanos, location.elapsedRealtimeNanos, lastValidFixNanos,
             location.latitude, location.longitude, accuracy)
-        if (NavigationSimulator.isRunning && gpsObservation != null) endGpsObservation("SIMULATION_STARTED")
-        gpsObservation?.record(location.elapsedRealtimeNanos, nowNanos, accuracy, location.provider,
+        if (NavigationSimulator.isRunning && gpsObservation != null) endGpsObservation(GpsObservationStop.SIMULATION_STARTED)
+        try { gpsObservation?.record(location.elapsedRealtimeNanos, nowNanos, accuracy, location.provider,
             location.isFromMockProvider, reason, NavigationEngines.real.sessionId,
-            reason == null && !NavigationSimulator.isRunning)
+            reason == null && !NavigationSimulator.isRunning) } catch (e: Exception) {
+            Log.w(TAG, "GPS diagnostics record failed", e); endGpsObservation(GpsObservationStop.INTERNAL_ERROR)
+        }
         if (reason != null) {
             if (reason == GpsRejectionReason.SERVICE_NOT_RUNNING || reason == GpsRejectionReason.PROVIDER_DISABLED ||
                 reason == GpsRejectionReason.DUPLICATE_TIMESTAMP || reason == GpsRejectionReason.NON_MONOTONIC_TIMESTAMP) return
@@ -553,7 +578,7 @@ class NavigationService : Service(), LocationListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
-        endGpsObservation("SERVICE_DESTROYED")
+        endGpsObservation(GpsObservationStop.SERVICE_DESTROYED)
         stopInstrument()
         if (instance === this) instance = null
         voiceJob?.cancel()

@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopNavigationService() {
+        NavigationService.beforeGpsServiceStop()
         stopService(
             Intent(this, NavigationService::class.java)
         )
@@ -210,14 +211,14 @@ class MainActivity : ComponentActivity() {
         setContent { CarWithinTheme { Interface() } }
     }
 
-    private enum class Page { HOME, SETTINGS, ABOUT, FULLSCREEN, MARGINS, INSTRUMENT_PREVIEW, INSTRUMENT_SETTINGS }
+    private enum class Page { HOME, SETTINGS, ABOUT, FULLSCREEN, MARGINS, INSTRUMENT_PREVIEW, INSTRUMENT_SETTINGS, GPS_BACKGROUND }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         fun depth(destination: Page) = when (destination) {
             Page.HOME -> 0
-            Page.SETTINGS, Page.FULLSCREEN, Page.INSTRUMENT_PREVIEW -> 1
+            Page.SETTINGS, Page.FULLSCREEN, Page.INSTRUMENT_PREVIEW, Page.GPS_BACKGROUND -> 1
             Page.ABOUT, Page.MARGINS, Page.INSTRUMENT_SETTINGS -> 2
         }
         val service = projection
@@ -256,6 +257,7 @@ class MainActivity : ComponentActivity() {
                             Page.MARGINS -> "Car+ 画面调节"
                             Page.INSTRUMENT_PREVIEW -> "Instrument Preview"
                             Page.INSTRUMENT_SETTINGS -> "Instrument Settings"
+                            Page.GPS_BACKGROUND -> "REAL GPS Background Test"
                         }
                         Text(
                             title,
@@ -301,6 +303,7 @@ class MainActivity : ComponentActivity() {
                                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) {
                                     Text("Instrument Preview", color = MaterialTheme.colorScheme.onPrimary)
                                 }
+                                Button(onClick = { page = Page.GPS_BACKGROUND }, modifier = Modifier.fillMaxWidth()) { Text("REAL GPS Background Test") }
                                 if (service == null) Text("正在启动投屏服务…")
                                 else Home(service, state, { page = Page.FULLSCREEN }, visiblePage == page, ::requestScreenCapture)
                             }
@@ -471,6 +474,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Page.INSTRUMENT_PREVIEW -> InstrumentPreviewPanel(onSettings = { page = Page.INSTRUMENT_SETTINGS })
                             Page.INSTRUMENT_SETTINGS -> InstrumentSettingsPanel()
+                            Page.GPS_BACKGROUND -> GpsBackgroundTestPanel()
                             Page.FULLSCREEN -> Unit
                             Page.MARGINS -> if (service != null) Margins(service, state)
                         }
