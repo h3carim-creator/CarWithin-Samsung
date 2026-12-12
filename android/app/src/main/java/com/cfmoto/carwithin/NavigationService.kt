@@ -79,6 +79,8 @@ class NavigationService : Service(), LocationListener {
             instance?.stopInstrument()
         }
         // Caller owns this preview-only bitmap. Not a projection source.
+        fun hasFreshInstrumentFrame(): Boolean = _instrumentRunning.value && NavigationSimulator.isRunning && instance?.instrument?.hasFreshFrame() == true
+
         fun copyInstrumentFrame(): android.graphics.Bitmap? {
             check(Looper.myLooper() == Looper.getMainLooper())
             if (!_instrumentRunning.value || !NavigationSimulator.isRunning) return null
@@ -159,6 +161,11 @@ class NavigationService : Service(), LocationListener {
                 while (isActive) {
                     if (!NavigationSimulator.isRunning || !_running.value) {
                         stopInstrument()
+                        break
+                    }
+                    if (!sync.workerAlive()) {
+                        stopInstrument()
+                        _instrumentError.value = "Instrument worker stopped"
                         break
                     }
                     try { renewInstrumentWakeLock() } catch (e: Exception) {
