@@ -60,7 +60,7 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
     /** Returns false when busy, closed or throttled. Caller may retry with latest request.
      * A Ready bitmap is owned by the caller; do not recycle while a View draws it.
      */
-    fun render(request: Request, callback: (Result) -> Unit): Boolean {
+    fun render(request: Request, fault: InstrumentFault = InstrumentFault.NONE, callback: (Result) -> Unit): Boolean {
         mainThread()
         val now = SystemClock.elapsedRealtime()
         if (closed || busy || now < retryAfter || now - lastStart < request.performance.intervalMs) return false
@@ -74,6 +74,22 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
             busy = false
             if (result is Result.Failed) retryAfter = SystemClock.elapsedRealtime() + 1000L
             callback(result)
+        }
+        if (fault == InstrumentFault.FAILURE) {
+            finish(Result.Failed(request, "Injected snapshot failure"))
+            return true
+        }
+        if (fault == InstrumentFault.TIMEOUT) {
+            val task = Runnable {
+                if (token == generation && busy && !closed) {
+                    cancel()
+                    retryAfter = SystemClock.elapsedRealtime() + 1000L
+                    callback(Result.Failed(request, "Map rendering timed out"))
+                }
+            }
+            timeout = task
+            handler.postDelayed(task, 15000L)
+            return true
         }
         try {
             MapLibre.getInstance(app)
