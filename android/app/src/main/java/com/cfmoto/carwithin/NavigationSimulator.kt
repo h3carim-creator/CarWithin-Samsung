@@ -80,7 +80,7 @@ object NavigationSimulator {
         val distances = DoubleArray(newRoute.points.size)
         for (i in 1 until distances.size) distances[i] = distances[i-1] + distanceBetween(newRoute.points[i-1], newRoute.points[i])
         require(distances.last().isFinite() && distances.last() > 0)
-        NavigationEngines.simulation.start(newRoute)
+        NavigationEngines.simulation.start(newRoute, preserveSession = true)
         route = newRoute
         cumulativeDistances = distances
         totalDistance = distances.last()
@@ -191,6 +191,7 @@ object NavigationSimulator {
     fun stop() {
 
         val wasRunning = isRunning
+        if (wasRunning) NavigationService.stopInstrumentRendering()
         rerouter.reset()
         destination = null
 
