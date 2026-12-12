@@ -71,6 +71,14 @@ fun InstrumentBackgroundPanel() {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Background Instrument Rendering", style = MaterialTheme.typography.titleLarge)
         Text("SIMULATION — PHONE TEST ONLY", color = MaterialTheme.colorScheme.error)
+        val fault by NavigationService.instrumentFault.collectAsState()
+        if (running && sim.running) {
+            Text("Fault injection: ${fault.label}", color = MaterialTheme.colorScheme.error)
+            InstrumentFault.values().forEach { option ->
+                OutlinedButton(onClick = { NavigationService.setInstrumentFault(option) },
+                    enabled = fault != option, modifier = Modifier.fillMaxWidth()) { Text(option.label) }
+            }
+        }
         Text(if (running) "Running · ${diagnostics.targetFps} FPS target" else "Stopped")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(2, 5, 10).forEach { option ->
