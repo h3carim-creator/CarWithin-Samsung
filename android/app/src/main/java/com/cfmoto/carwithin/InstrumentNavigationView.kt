@@ -138,7 +138,7 @@ class InstrumentNavigationRenderer {
         fill(color(if(s.night) "#202D2E" else "#E0E7D9")); c.drawRect(0f,178f,544f,bottom,p)
         // Bitmap integration is preview-only until provenance and freshness are verified.
         if(s.previewOnly && map!=null && !map.isRecycled) { fill(Color.WHITE); c.drawBitmap(map,null,RectF(0f,178f,544f,bottom),p) }
-        else text(c,"MAP NOT CONNECTED",272f,315f,14f,muted,220f)
+        else text(c,"MAP UNAVAILABLE",272f,315f,14f,muted,220f)
         c.restore()
         val accepted=s.routeSource==(if(s.previewOnly) InstrumentRouteSource.SIMULATION else InstrumentRouteSource.REAL)
         val turn=s.primaryTurn.takeIf{accepted && s.positionReliable && s.guidanceStatus==InstrumentGuidanceStatus.NAVIGATING}
