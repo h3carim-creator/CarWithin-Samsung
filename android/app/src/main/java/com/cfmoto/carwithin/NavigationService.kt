@@ -57,6 +57,10 @@ class NavigationService : Service(), LocationListener {
             _voiceEnabled.value = enabled
             service.voice?.applySettings(VoicePreferences.state.value)
         }
+        internal fun invalidateVoiceSession() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            instance?.voice?.invalidateSession()
+        }
         fun testVoice(): Boolean {
             val controller = instance?.voice ?: return false
             controller.applySettings(VoicePreferences.state.value)
@@ -232,7 +236,7 @@ class NavigationService : Service(), LocationListener {
                         controller.update(engine.state.value,
                             engine.getCurrentRoute(),
                             if (simulation) NavigationSimulator.rerouting.value else rerouter.state.value,
-                            simulation)
+                            simulation, engine.sessionId)
                         _voiceStatus.value = controller.voiceStatus
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
