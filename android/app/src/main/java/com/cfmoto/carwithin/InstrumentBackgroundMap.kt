@@ -36,7 +36,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
         if (s.positionReliable) lastPosition = s.position
         val position = lastPosition ?: return
         if (position.latitude !in -85.0..85.0 || position.longitude !in -180.0..180.0) return
-        val speed = NavigationEngine.state.value.speedKmh
+        val speed = NavigationEngines.simulation.state.value.speedKmh
         camera.update(s, speed, s.bearing?.toDouble() ?: camera.bearing, now)
         val token = generation
         val request = InstrumentMapRenderer.Request(position.latitude, position.longitude,
