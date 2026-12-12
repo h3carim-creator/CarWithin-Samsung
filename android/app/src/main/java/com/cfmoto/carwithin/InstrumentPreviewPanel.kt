@@ -34,7 +34,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     val settings by InstrumentPreferences.state.collectAsState()
     LaunchedEffect(context) { InstrumentPreferences.initialize(context) }
     var liveSimulation by rememberSaveable { mutableStateOf(false) }
-    val engineState by NavigationEngine.state.collectAsState()
+    val engineState by NavigationEngines.simulation.state.collectAsState()
     val simulatorState by NavigationSimulator.state.collectAsState()
     val rerouteState by NavigationSimulator.rerouting.collectAsState()
     var speed by rememberSaveable { mutableStateOf(78f) }
@@ -72,7 +72,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     // Only accept the running simulator. Never infer REAL provenance from its absence.
     val liveAvailable = simulatorState.running && NavigationSimulator.isRunning
     val selectedNav = if (!liveSimulation) nav else if (liveAvailable) engineState else NavigationState()
-    val selectedRoute = if (!liveSimulation) route else if (liveAvailable) NavigationEngine.getCurrentRoute() else null
+    val selectedRoute = if (!liveSimulation) route else if (liveAvailable) NavigationEngines.simulation.getCurrentRoute() else null
     val snapshot = InstrumentStateFactory.build(profile, TelemetryMode.PREVIEW, telemetry, selectedNav, selectedRoute,
         InstrumentRouteSource.SIMULATION, now, System.currentTimeMillis(), settings.theme,
         configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES,
@@ -96,7 +96,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
             Text(InstrumentMapRenderer.ATTRIBUTION, style = MaterialTheme.typography.labelSmall)
         }
         PreviewChoice("Navigation source", listOf("STATIC", "LIVE SIMULATION"), if (liveSimulation) "LIVE SIMULATION" else "STATIC") { liveSimulation = it == "LIVE SIMULATION" }
-        Text(if (!liveSimulation) "Static navigation scenario. Map not connected." else if (liveAvailable) "Following NavigationSimulator / NavigationEngine. Vehicle values remain synthetic." else "No active simulation. Start a route simulation on the home map first.")
+        Text(if (!liveSimulation) "Static navigation scenario. Map not connected." else if (liveAvailable) "Following NavigationSimulator / NavigationEngines.simulation. Vehicle values remain synthetic." else "No active simulation. Start a route simulation on the home map first.")
         Row { Checkbox(unknown, { unknown = it }); Text("Unknown vehicle data / RPM scale", Modifier.padding(top = 12.dp)) }
         PreviewChoice("RPM scale", listOf("6000", "8000", "10000", "12000", "16000"), limit.toString()) { limit = it.toInt(); rpm = rpm.coerceAtMost(limit.toFloat()) }
         Text("Vehicle speed: ${speed.toInt()} km/h"); Slider(speed, { speed = it }, valueRange = 0f..180f)
