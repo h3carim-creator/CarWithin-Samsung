@@ -45,7 +45,6 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
 
     private val MAX_GPS_ACCURACY = 50f
 
-    private val MAX_FIX_AGE_MS = 10000L
 
     private val OFF_ROUTE_DISTANCE = 45.0
 
@@ -232,16 +231,13 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
             return
         }
 
-        lastFixNanos = fixNanos
-
-        val fixAgeMs =
-            (SystemClock.elapsedRealtimeNanos() -
-                fixNanos) / 1000000L
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
 
         if (!location.hasAccuracy() ||
+            !location.accuracy.isFinite() ||
+            location.accuracy < 0f ||
             location.accuracy > MAX_GPS_ACCURACY ||
-            fixAgeMs > MAX_FIX_AGE_MS ||
-            fixAgeMs < 0L
+            !GpsTimePolicy.fresh(nowNanos, fixNanos, GpsTimePolicy.NAVIGATION_NS)
         ) {
 
             onLocationUnavailable()
@@ -249,6 +245,7 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
             return
         }
 
+        lastFixNanos = fixNanos
         val position = LatLng(
             location.latitude,
             location.longitude

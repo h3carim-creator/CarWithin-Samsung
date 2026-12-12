@@ -38,8 +38,10 @@ internal object RealInstrumentOutputGate {
                 val route = engine.getCurrentRoute()
                 if (route == null || route !== RealRouteStore.route) return Result.Rejected(Rejection.ROUTE_MISMATCH)
                 if (route.origin != NavigationRouteOrigin.REAL) return Result.Rejected(Rejection.ROUTE_SOURCE_INVALID)
-                val now = SystemClock.elapsedRealtime()
-                val gps = gpsStamp(now)
+                val fix = NavigationService.location.value?.let { android.location.Location(it) }
+                val nowNanos = SystemClock.elapsedRealtimeNanos()
+                val now = nowNanos / GpsTimePolicy.NS_PER_MS
+                val gps = gpsStamp(fix, nowNanos)
                 val fresh = gps.fresh
                 val safeNav = if (fresh && nav.gpsReliable) nav else nav.copy(
                     status = NavigationStatus.WAITING_GPS, gpsReliable = false,
@@ -58,12 +60,11 @@ internal object RealInstrumentOutputGate {
 
     internal data class GpsStamp(val nanos: Long?, val fresh: Boolean, val latitude: Double?, val longitude: Double?, val accuracy: Float?)
 
-    private fun gpsStamp(now: Long): GpsStamp {
-        val fix = NavigationService.location.value
+    private fun gpsStamp(fix: android.location.Location?, nowNanos: Long): GpsStamp {
         val fresh = fix != null && fix.provider == android.location.LocationManager.GPS_PROVIDER &&
             !fix.isFromMockProvider && fix.hasAccuracy() && fix.accuracy.isFinite() &&
             fix.accuracy in 0f..50f && fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0 &&
-            GateSafetyChecks.fresh(now, fix.elapsedRealtimeNanos / 1000000L, 3000L)
+            GpsTimePolicy.fresh(nowNanos, fix.elapsedRealtimeNanos, GpsTimePolicy.GUIDANCE_NS)
         return GpsStamp(fix?.elapsedRealtimeNanos, fresh, fix?.latitude, fix?.longitude, fix?.accuracy)
     }
 
@@ -77,14 +78,16 @@ internal object RealInstrumentOutputGate {
         if (!NavigationService.running.value) return Rejection.SERVICE_STOPPED
         if (NavigationSimulator.isRunning) return Rejection.SIMULATION_ACTIVE
         val engine = NavigationEngines.real
-        val now = SystemClock.elapsedRealtime()
+        val fix = NavigationService.location.value?.let { android.location.Location(it) }
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        val now = nowNanos / GpsTimePolicy.NS_PER_MS
         val reroute = NavigationService.currentRealRerouting() ?: return Rejection.SERVICE_STOPPED
         val facts = GateSafetyChecks.Facts(
             sessionMatches = engine.sessionId == ticket.sessionId,
             fresh = GateSafetyChecks.fresh(now, ticket.capturedAtMs, InstrumentSafetyPolicy.STATE_MS),
             routeMatches = engine.getCurrentRoute() === ticket.route && RealRouteStore.route === ticket.route,
             realOrigin = ticket.route.origin == NavigationRouteOrigin.REAL,
-            gpsMatches = gpsStamp(now) == ticket.gps,
+            gpsMatches = gpsStamp(fix, nowNanos) == ticket.gps,
             rerouteMatches = reroute == ticket.reroute && (reroute.retryAtElapsedMs > now) == ticket.retryPending,
             stateMatches = engine.state.value === ticket.navigation)
         return GateSafetyChecks.validate(facts)?.let { Rejection.valueOf(it.name) }

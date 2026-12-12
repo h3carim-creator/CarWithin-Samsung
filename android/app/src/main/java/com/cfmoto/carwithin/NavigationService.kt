@@ -414,9 +414,9 @@ class NavigationService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
 
         if (!_running.value || !providerEnabled) return
-        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
         if (location.provider == "CarWithinSimulator" || location.isFromMockProvider ||
-            age < 0L || age > 10_000_000_000L ||
+            !GpsTimePolicy.fresh(nowNanos, location.elapsedRealtimeNanos, GpsTimePolicy.NAVIGATION_NS) ||
             !location.hasAccuracy() || !location.accuracy.isFinite() ||
             location.accuracy < 0f || location.accuracy > 50f) {
             _location.value = null

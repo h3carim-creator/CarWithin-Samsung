@@ -52,8 +52,8 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
         if (fix == null || !fix.hasAccuracy()) return false
         if (simulation != (fix.provider == "CarWithinSimulator")) return false
         if (!simulation && fix.isFromMockProvider) return false
-        val age = SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos
-        return age in 0L..3_000_000_000L &&
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        return GpsTimePolicy.fresh(nowNanos, fix.elapsedRealtimeNanos, GpsTimePolicy.GUIDANCE_NS) &&
             fix.accuracy.isFinite() && fix.accuracy in 0f..30f &&
             fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0
     }

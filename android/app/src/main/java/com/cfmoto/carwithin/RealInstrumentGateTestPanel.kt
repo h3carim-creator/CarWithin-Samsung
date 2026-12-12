@@ -63,9 +63,13 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
         log("Validate session=${saved.sessionId} age=${SystemClock.elapsedRealtime()-saved.capturedAtMs} ms: $validationResult")
         return reason
     }
-    val age = fix?.let { now - it.elapsedRealtimeNanos / 1000000L }
+    // Read the observed fix before reading its comparison clock.
+    val fixSnapshot = fix?.let { android.location.Location(it) }
+    val age = fixSnapshot?.let { GpsTimePolicy.displayAge(SystemClock.elapsedRealtimeNanos(), it.elapsedRealtimeNanos) }
+    var timingReport by remember { mutableStateOf("GPS Timing Diagnostics: Not run") }
+    var observing by remember { mutableStateOf(false) }
     val route = NavigationEngines.real.getCurrentRoute()
-    val live = "GPS Service: $running\nSimulator: ${sim.running}\nReal status: ${real.status}\nReal session: ${NavigationEngines.real.sessionId}\nRoute origin: ${route?.origin ?: "NONE"}\nGPS age: ${age?.let { "$it ms" } ?: "NONE"}\nGPS provider: ${fix?.provider ?: "NONE"}\nMock GPS: ${fix?.isFromMockProvider ?: "UNKNOWN"}\nGPS accuracy: ${fix?.accuracy ?: "UNKNOWN"}\nEngine GPS reliable: ${real.gpsReliable}\nRerouting: ${NavigationService.currentRealRerouting()?.requesting ?: false}"
+    val live = "GPS Service: $running\nSimulator: ${sim.running}\nReal status: ${real.status}\nReal session: ${NavigationEngines.real.sessionId}\nRoute origin: ${route?.origin ?: "NONE"}\nGPS age: ${age ?: "NONE"}\nGPS provider: ${fix?.provider ?: "NONE"}\nMock GPS: ${fix?.isFromMockProvider ?: "UNKNOWN"}\nGPS accuracy: ${fix?.accuracy ?: "UNKNOWN"}\nEngine GPS reliable: ${real.gpsReliable}\nRerouting: ${NavigationService.currentRealRerouting()?.requesting ?: false}"
     val saved = ticket
     val details = saved?.let {
         val s = it.state
@@ -77,6 +81,27 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
         Text("REAL-only Gate Test", style = MaterialTheme.typography.titleLarge)
         Text("DIAGNOSTICS ONLY — Vehicle transmission disabled", color = MaterialTheme.colorScheme.error)
         Text(live)
+        Text(timingReport)
+        OutlinedButton(onClick = {
+            observing = true
+            scope.launch {
+                val start = SystemClock.elapsedRealtimeNanos()
+                val metrics = GpsTimingDiagnostics(start)
+                try {
+                    while (true) {
+                        val stamp = NavigationService.location.value?.elapsedRealtimeNanos
+                        val sampleNow = SystemClock.elapsedRealtimeNanos()
+                        metrics.sample(sampleNow, stamp)
+                        timingReport = metrics.report(sampleNow)
+                        if (sampleNow - start >= 60_000_000_000L) break
+                        delay(250)
+                    }
+                    log("GPS timing observation completed")
+                } finally { observing = false }
+            }
+        }, enabled = !observing && !busy, modifier = Modifier.fillMaxWidth()) { Text("Start 60-second Observation") }
+        OutlinedButton(onClick = { timingReport = "GPS Timing Diagnostics: Not run" },
+            enabled = !observing, modifier = Modifier.fillMaxWidth()) { Text("Reset Timing Statistics") }
         Button(onClick = { capture() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Capture Ticket") }
         OutlinedButton(onClick = { ticket?.let { validate(it) } }, enabled = saved != null && !busy, modifier = Modifier.fillMaxWidth()) { Text("Validate Saved Ticket") }
         OutlinedButton(onClick = {
@@ -124,13 +149,13 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
         Text(details)
         Text(stats)
         OutlinedButton(onClick = {
-            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n$stats\n$policyReport\n${events.joinToString("\n")}"
+            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n $stats\n$policyReport\n$timingReport\n${events.joinToString("\n")}"
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Gate diagnostics", report))
         }, modifier = Modifier.fillMaxWidth()) { Text("Copy Diagnostic Report") }
         OutlinedButton(onClick = {
             ticket = null; captureResult = "Not tested"; validationResult = "Not tested"
-            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList(); policyReport = "Not run"
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Clear Diagnostics") }
+            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList(); policyReport = "Not run"; timingReport = "GPS Timing Diagnostics: Not run"
+        }, enabled = !busy && !observing, modifier = Modifier.fillMaxWidth()) { Text("Clear Diagnostics") }
         Text("Recent events (last 100)", style = MaterialTheme.typography.titleMedium)
         Text(events.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
     }
