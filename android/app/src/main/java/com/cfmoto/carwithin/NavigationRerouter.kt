@@ -22,6 +22,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
     private var job: Job? = null
     private var manualRequest = false
     private var generation = 0L
+    private var observedSession = -1L
     private var observedRoute: MotorcycleRoute? = null
     private var offSince: Long? = null
     private var nextAllowed = 0L
@@ -37,6 +38,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
         job?.cancel()
         job = null
         manualRequest = false
+        observedSession = -1L
         observedRoute = null
         offSince = null
         nextAllowed = 0L
@@ -64,8 +66,9 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
             reset()
             return
         }
-        if (observedRoute !== route || target != destination) {
+        if (observedSession != engine.sessionId || observedRoute !== route || target != destination) {
             reset()
+            observedSession = engine.sessionId
             observedRoute = route
             target = destination
         }
@@ -97,7 +100,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
     fun requestManual(): Boolean {
         val route = observedRoute ?: return false
         val destination = target ?: return false
-        if (NavigationSimulator.isRunning != simulation || engine.getCurrentRoute() !== route ||
+        if (observedSession != engine.sessionId || NavigationSimulator.isRunning != simulation || engine.getCurrentRoute() !== route ||
             !engine.state.value.active || !engine.state.value.gpsReliable || !validFix(latestFix) ||
             job != null || SystemClock.elapsedRealtime() < nextAllowed) return false
         request(route, destination, true)
@@ -107,6 +110,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
     private fun request(oldRoute: MotorcycleRoute, destination: LatLng, manual: Boolean) {
         val start = latestFix?.let { Location(it) } ?: return
         manualRequest = manual
+        val session = engine.sessionId
         val token = ++generation
         nextAllowed = SystemClock.elapsedRealtime() + 15000L
         _state.value = _state.value.copy(requesting = true, message = "正在重新規劃路線…", retryAtElapsedMs = nextAllowed)
@@ -121,7 +125,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
                 ensureActive()
                 val nav = engine.state.value
                 val current = latestFix
-                if (NavigationSimulator.isRunning != simulation || token != generation || engine.getCurrentRoute() !== oldRoute ||
+                if (NavigationSimulator.isRunning != simulation || token != generation || session != engine.sessionId || engine.getCurrentRoute() !== oldRoute ||
                     !nav.active || !nav.gpsReliable || !validFix(current) ||
                     (!manual && nav.status != NavigationStatus.OFF_ROUTE)) return@launch
                 // Reject responses whose origin has become too stale while travelling.
@@ -132,7 +136,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
                     result.distanceKm > 0 && result.durationSeconds.isFinite() && result.durationSeconds >= 0)
                 if (simulation) NavigationSimulator.adoptRoute(result)
                 else {
-                    engine.start(result)
+                    engine.start(result, preserveSession = true)
                     engine.updateLocation(current)
                     RealRouteStore.updateReal(result, RealRouteStore.destination)
                 }
@@ -144,14 +148,14 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (token == generation) {
+                if (token == generation && session == engine.sessionId) {
                     failures = (failures + 1).coerceAtMost(4)
                     nextAllowed = SystemClock.elapsedRealtime() + 30000L * (1L shl (failures - 1))
                     _state.value = _state.value.copy(requesting = false,
                         message = "重新規劃失敗，保留原路線：${e.message ?: "未知錯誤"}", retryAtElapsedMs = nextAllowed)
                 }
             } finally {
-                if (token == generation) {
+                if (token == generation && session == engine.sessionId) {
                     job = null
                     manualRequest = false
                     if (_state.value.requesting) _state.value = _state.value.copy(requesting = false, message = "重新規劃已取消")
