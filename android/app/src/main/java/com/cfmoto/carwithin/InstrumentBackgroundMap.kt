@@ -6,7 +6,7 @@ import android.os.SystemClock
 /** Main-thread, preview-only map producer. No Activity or View ownership. */
 class InstrumentBackgroundMap(context: Context, private val controller: InstrumentRenderController) : AutoCloseable {
     private val renderer = InstrumentMapRenderer(context.applicationContext)
-    private data class Key(val profile: VehicleProfile, val route: List<InstrumentPosition>, val night: Boolean, val expanded: Boolean, val reliable: Boolean)
+    private data class Key(val profile: VehicleProfile, val route: List<InstrumentPosition>, val night: Boolean, val expanded: Boolean, val reliable: Boolean, val guidance: InstrumentGuidanceStatus)
     private var key: Key? = null
     private var generation = 0L
     private var lastPosition: InstrumentPosition? = null
@@ -19,7 +19,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
             if (key != null) reset()
             return
         }
-        val next = Key(s.profile, s.routePoints, s.night, s.expandMap, s.positionReliable)
+        val next = Key(s.profile, s.routePoints, s.night, s.expandMap, s.positionReliable, s.guidanceStatus)
         if (key != next) {
             renderer.cancel(); generation++; controller.submitMap(null); capturedAt = -1L
             if (key?.route != next.route || key?.profile != next.profile) { lastPosition = null; camera = BackgroundCameraPolicy() }
@@ -43,7 +43,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
                     if (!closed && token == generation && key == next && NavigationSimulator.isRunning &&
                         SystemClock.elapsedRealtime() - result.capturedAtMs in 0L..5000L) {
                         controller.recordMapResult(result.renderDurationMs)
-                        controller.submitMap(result.bitmap, result.capturedAtMs)
+                        controller.submitMap(result.bitmap, result.capturedAtMs, s)
                         capturedAt = result.capturedAtMs
                     } else if (!closed && token == generation && key == next && NavigationSimulator.isRunning) {
                         controller.recordMapResult(result.renderDurationMs, rejected = true)
