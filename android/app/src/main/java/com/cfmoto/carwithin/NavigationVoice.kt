@@ -67,6 +67,7 @@ class NavigationVoice(context: Context) {
     private fun metersText(m: Double): String = if (m >= 1000) "${String.format(Locale.US, "%.1f", m / 1000)} kilometres" else "${((m / 10).roundToInt() * 10).coerceAtLeast(10)} meters"
 
     private var previousSimulation = false
+    private var previousSession: Long? = null
     private var hadFix = false
     private var lostFix = false
     private var enabled = true
@@ -133,16 +134,16 @@ class NavigationVoice(context: Context) {
         if (!enabled || !ready || closed || text.isBlank()) return false
         if (turn && currentId != null) return false
         silence()
+        val id = "navigation-${++utterance}"
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener({ change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) silence()
+                if (currentId == id && (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) silence()
             }, handler).build()
         if (settings.duck) {
             if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
             focus = request
         }
-        val id = "navigation-${++utterance}"
         currentId = id
         speakingTurn = turn
         speakingStraight = straight
@@ -170,16 +171,28 @@ class NavigationVoice(context: Context) {
     fun setEnabled(value: Boolean) { enabled = value; if (!value) silence() }
     fun testVoice(): Boolean = speak("In 200 meters, turn right onto Jalan Kluang.")
 
+    /** Main-thread lifecycle boundary; old TTS callbacks cannot match a new utterance. */
+    fun invalidateSession() {
+        silence()
+        previousSession = null
+        previous = NavigationStatus.IDLE
+        previousRoute = null
+        previousReroute = ReroutingState()
+        maneuver = -1
+        resetGuidance()
+        hadFix = false; lostFix = false
+        lastSpeechEnd = -10000L
+    }
+
     /** Feed current snapshots from the service, including while the screen is off. */
-    fun update(nav: NavigationState, route: MotorcycleRoute?, reroute: ReroutingState, simulation: Boolean) {
-        if (closed || !ready) return
-        if (simulation != previousSimulation) {
-            val endedSimulation = previousSimulation && !simulation && previous != NavigationStatus.IDLE
-            silence(); previous = NavigationStatus.IDLE; previousRoute = null
-            previousReroute = ReroutingState(); maneuver = -1; announced = 0
-            resetGuidance(); hadFix = false; lostFix = false; previousSimulation = simulation
-            if (endedSimulation && nav.status == NavigationStatus.IDLE) { event("end", "Simulation ended."); return }
+    fun update(nav: NavigationState, route: MotorcycleRoute?, reroute: ReroutingState, simulation: Boolean, sessionId: Long) {
+        if (closed) return
+        if (simulation != previousSimulation || previousSession != sessionId) {
+            invalidateSession()
+            previousSimulation = simulation
+            previousSession = sessionId
         }
+        if (!ready) return
         val old = previous
         val oldReroute = previousReroute
         val routeChanged = route !== previousRoute
