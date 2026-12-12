@@ -153,6 +153,7 @@ object NavigationSimulator {
 
         val previous = _state.value
 
+        NavigationService.invalidateVoiceSession()
         NavigationEngines.simulation.start(newRoute)
 
         _state.value = SimulatorState(
@@ -191,7 +192,10 @@ object NavigationSimulator {
     fun stop() {
 
         val wasRunning = isRunning
-        if (wasRunning) NavigationService.stopInstrumentRendering()
+        if (wasRunning) {
+            NavigationService.invalidateVoiceSession()
+            NavigationService.stopInstrumentRendering()
+        }
         rerouter.reset()
         destination = null
 
