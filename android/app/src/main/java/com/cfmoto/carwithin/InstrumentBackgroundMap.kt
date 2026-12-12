@@ -13,6 +13,11 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
     private var camera = BackgroundCameraPolicy()
     private var capturedAt = -1L
     private var closed = false
+    private var fault = InstrumentFault.NONE
+    fun setFault(value: InstrumentFault) {
+        if (fault == value) return
+        fault = value; generation++; renderer.cancel()
+    }
     fun tick(s: InstrumentNavigationState?) {
         if (closed) return
         if (s == null || !s.previewOnly || s.routeSource != InstrumentRouteSource.SIMULATION || !NavigationSimulator.isRunning) {
@@ -27,6 +32,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
         }
         val now = SystemClock.elapsedRealtime()
         if (capturedAt >= 0 && now - capturedAt > 5000L) { controller.recordMapExpiry(); controller.submitMap(null); capturedAt = -1L }
+        if (fault == InstrumentFault.MAP) return
         if (s.positionReliable) lastPosition = s.position
         val position = lastPosition ?: return
         if (position.latitude !in -85.0..85.0 || position.longitude !in -180.0..180.0) return
@@ -37,13 +43,13 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
             zoom = camera.zoom, bearing = camera.bearing, expanded = s.expandMap,
             route = s.routePoints, position = position, positionReliable = s.positionReliable,
             heading = s.bearing, night = s.night, performance = InstrumentPreferences.state.value.mapPerformance)
-        renderer.render(request) { result ->
+        renderer.render(request, fault = fault) { result ->
             if (result is InstrumentMapRenderer.Result.Ready) {
                 try {
                     if (!closed && token == generation && key == next && NavigationSimulator.isRunning &&
                         SystemClock.elapsedRealtime() - result.capturedAtMs in 0L..5000L) {
                         controller.recordMapResult(result.renderDurationMs)
-                        controller.submitMap(result.bitmap, result.capturedAtMs, s)
+                        controller.submitMap(result.bitmap, result.capturedAtMs, if (fault == InstrumentFault.INCOMPATIBLE) s.copy(night = !s.night) else s)
                         capturedAt = result.capturedAtMs
                     } else if (!closed && token == generation && key == next && NavigationSimulator.isRunning) {
                         controller.recordMapResult(result.renderDurationMs, rejected = true)
