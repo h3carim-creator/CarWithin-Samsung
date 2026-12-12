@@ -47,6 +47,18 @@ class NavigationService : Service(), LocationListener {
         private val _rerouting = MutableStateFlow(ReroutingState())
         val rerouting = _rerouting.asStateFlow()
         private var instance: NavigationService? = null
+        private val _gpsObservationRunning = MutableStateFlow(false)
+        val gpsObservationRunning = _gpsObservationRunning.asStateFlow()
+        private val _gpsObservationReport = MutableStateFlow("Not run")
+        val gpsObservationReport = _gpsObservationReport.asStateFlow()
+        internal fun startGpsObservation(wakeLock: Boolean = false): Boolean {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return instance?.beginGpsObservation(wakeLock) ?: false
+        }
+        internal fun stopGpsObservation() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            instance?.endGpsObservation("USER_STOP")
+        }
         internal fun currentRealRerouting(): ReroutingState? {
             check(Looper.myLooper() == Looper.getMainLooper())
             return instance?.rerouter?.state?.value
@@ -119,6 +131,41 @@ class NavigationService : Service(), LocationListener {
         }
     }
 
+    private var gpsObservation: GpsBackgroundDiagnostics? = null
+    private var gpsReceiverRegistered = false
+    private val gpsScreenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { gpsObservation?.screenChanged() }
+    }
+    private fun beginGpsObservation(wakeLock: Boolean): Boolean {
+        if (!_running.value || NavigationSimulator.isRunning || _instrumentRunning.value || gpsObservation != null) return false
+        try {
+            val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(gpsScreenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(gpsScreenReceiver, filter)
+            gpsReceiverRegistered = true
+            val observation = GpsBackgroundDiagnostics(getSystemService(PowerManager::class.java), SystemClock.elapsedRealtimeNanos(), wakeLock)
+            gpsObservation = observation
+            observation.tick()
+            _gpsObservationRunning.value = true
+            _gpsObservationReport.value = observation.report()
+            return true
+        } catch (e: Exception) {
+            endGpsObservation("START_FAILED")
+            _gpsObservationReport.value = "Observation start failed: ${e.javaClass.simpleName}"
+            return false
+        }
+    }
+    private fun endGpsObservation(reason: String) {
+        val observation = gpsObservation
+        gpsObservation = null
+        _gpsObservationRunning.value = false
+        try { observation?.stop(reason) } catch (e: Exception) { Log.w(TAG, "GPS observation stop failed", e) }
+        if (gpsReceiverRegistered) {
+            try { unregisterReceiver(gpsScreenReceiver) } catch (e: Exception) { Log.w(TAG, "GPS receiver cleanup failed", e) }
+            gpsReceiverRegistered = false
+        }
+        if (observation != null) _gpsObservationReport.value = observation.report()
+    }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val rerouter = NavigationRerouter(serviceScope)
     private var voice: NavigationVoice? = null
@@ -274,8 +321,12 @@ class NavigationService : Service(), LocationListener {
     private val watchdog = object : Runnable {
         override fun run() {
             if (!_running.value) return
+            if (gpsObservation != null) {
+                if (NavigationSimulator.isRunning || _instrumentRunning.value) endGpsObservation("SIMULATION_OR_PREVIEW_STARTED")
+                else { gpsObservation?.tick(); gpsObservation?.let { _gpsObservationReport.value = it.report() } }
+            }
             val now = SystemClock.elapsedRealtimeNanos()
-            val reference = if (lastValidFixNanos > 0L) lastValidFixNanos else waitingSinceNanos
+            val reference = maxOf(lastValidFixNanos, waitingSinceNanos)
             if (providerEnabled && now - reference >= 10_000_000_000L) {
                 _location.value = null
                 _status.value = "GPS 訊號逾時，等待重新定位"
@@ -413,12 +464,18 @@ class NavigationService : Service(), LocationListener {
 
     override fun onLocationChanged(location: Location) {
 
-        if (!_running.value || !providerEnabled) return
         val nowNanos = SystemClock.elapsedRealtimeNanos()
-        if (location.provider == "CarWithinSimulator" || location.isFromMockProvider ||
-            !GpsTimePolicy.fresh(nowNanos, location.elapsedRealtimeNanos, GpsTimePolicy.NAVIGATION_NS) ||
-            !location.hasAccuracy() || !location.accuracy.isFinite() ||
-            location.accuracy < 0f || location.accuracy > 50f) {
+        val accuracy = location.accuracy.takeIf { location.hasAccuracy() }
+        val reason = GpsInputPolicy.reject(_running.value, providerEnabled, location.provider,
+            location.isFromMockProvider, nowNanos, location.elapsedRealtimeNanos, lastValidFixNanos,
+            location.latitude, location.longitude, accuracy)
+        if (NavigationSimulator.isRunning && gpsObservation != null) endGpsObservation("SIMULATION_STARTED")
+        gpsObservation?.record(location.elapsedRealtimeNanos, nowNanos, accuracy, location.provider,
+            location.isFromMockProvider, reason, NavigationEngines.real.sessionId,
+            reason == null && !NavigationSimulator.isRunning)
+        if (reason != null) {
+            if (reason == GpsRejectionReason.SERVICE_NOT_RUNNING || reason == GpsRejectionReason.PROVIDER_DISABLED ||
+                reason == GpsRejectionReason.DUPLICATE_TIMESTAMP || reason == GpsRejectionReason.NON_MONOTONIC_TIMESTAMP) return
             _location.value = null
             _status.value = "GPS 精度不足或定位已過期"
             if (!NavigationSimulator.isRunning) NavigationEngines.real.onLocationUnavailable()
@@ -455,7 +512,7 @@ class NavigationService : Service(), LocationListener {
     override fun onProviderEnabled(provider: String) {
         if (provider != LocationManager.GPS_PROVIDER || !_running.value) return
         providerEnabled = true
-        lastValidFixNanos = 0L
+        gpsObservation?.providerChanged()
         waitingSinceNanos = SystemClock.elapsedRealtimeNanos()
         _status.value = "GPS 已開啟，等待定位"
         tickRerouter()
@@ -465,7 +522,7 @@ class NavigationService : Service(), LocationListener {
     override fun onProviderDisabled(provider: String) {
         if (provider != LocationManager.GPS_PROVIDER || !_running.value) return
         providerEnabled = false
-        lastValidFixNanos = 0L
+        gpsObservation?.providerChanged()
         _location.value = null
         _status.value = "GPS 已關閉"
         if (!NavigationSimulator.isRunning) NavigationEngines.real.onLocationUnavailable()
@@ -496,6 +553,7 @@ class NavigationService : Service(), LocationListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(watchdog)
+        endGpsObservation("SERVICE_DESTROYED")
         stopInstrument()
         if (instance === this) instance = null
         voiceJob?.cancel()
