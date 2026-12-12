@@ -64,6 +64,9 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
 
     val state = _state.asStateFlow()
 
+    @Volatile var sessionId: Long = 0L
+        private set
+
     private var route: MotorcycleRoute? = null
 
     private var cumulativeDistances =
@@ -91,7 +94,7 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
     )
 
     @Synchronized
-    fun start(newRoute: MotorcycleRoute) {
+    fun start(newRoute: MotorcycleRoute, preserveSession: Boolean = false) {
 
         require(newRoute.points.size >= 2)
 
@@ -103,6 +106,7 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
 
         require(newRoute.durationSeconds >= 0.0)
 
+        if (!preserveSession) sessionId++
         route = newRoute
 
         cumulativeDistances =
@@ -160,6 +164,7 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
 
     @Synchronized
     fun stop() {
+        sessionId++
 
         route = null
 
