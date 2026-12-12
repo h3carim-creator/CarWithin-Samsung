@@ -228,8 +228,9 @@ class NavigationService : Service(), LocationListener {
                         controller.applySettings(settings)
                         _voiceEnabled.value = settings.enabled
                         val simulation = NavigationSimulator.isRunning
-                        controller.update(NavigationEngine.state.value,
-                            NavigationEngine.getCurrentRoute(),
+                        val engine = if (simulation) NavigationEngines.simulation else NavigationEngines.real
+                        controller.update(engine.state.value,
+                            engine.getCurrentRoute(),
                             if (simulation) NavigationSimulator.rerouting.value else rerouter.state.value,
                             simulation)
                         _voiceStatus.value = controller.voiceStatus
@@ -248,7 +249,7 @@ class NavigationService : Service(), LocationListener {
     }
 
     private fun tickRerouter() {
-        val route = NavigationEngine.getCurrentRoute()
+        val route = NavigationEngines.real.getCurrentRoute()
         val enabled = _running.value && providerEnabled && !NavigationSimulator.isRunning
         rerouter.tick(_location.value, route?.takeIf { it.points.isNotEmpty() }?.let {
             originalDestination ?: rerouter.destinationFor(it)
@@ -270,7 +271,7 @@ class NavigationService : Service(), LocationListener {
             if (providerEnabled && now - reference >= 10_000_000_000L) {
                 _location.value = null
                 _status.value = "GPS 訊號逾時，等待重新定位"
-                if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
+                if (!NavigationSimulator.isRunning) NavigationEngines.real.onLocationUnavailable()
             }
             tickRerouter()
             publishNotification()
@@ -279,7 +280,7 @@ class NavigationService : Service(), LocationListener {
     }
 
     private fun publishNotification() {
-        val nav = NavigationEngine.state.value
+        val nav = (if (NavigationSimulator.isRunning) NavigationEngines.simulation else NavigationEngines.real).state.value
         val reroute = if (NavigationSimulator.isRunning) NavigationSimulator.rerouting.value else rerouter.state.value
         val guidance = if (nav.active && reroute.requesting) {
             "正在重新規劃摩托車路線…"
@@ -406,12 +407,13 @@ class NavigationService : Service(), LocationListener {
 
         if (!_running.value || !providerEnabled) return
         val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
-        if (age < 0L || age > 10_000_000_000L ||
+        if (location.provider == "CarWithinSimulator" || location.isFromMockProvider ||
+            age < 0L || age > 10_000_000_000L ||
             !location.hasAccuracy() || !location.accuracy.isFinite() ||
             location.accuracy < 0f || location.accuracy > 50f) {
             _location.value = null
             _status.value = "GPS 精度不足或定位已過期"
-            if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
+            if (!NavigationSimulator.isRunning) NavigationEngines.real.onLocationUnavailable()
             tickRerouter()
             publishNotification()
             return
@@ -419,7 +421,7 @@ class NavigationService : Service(), LocationListener {
         if (location.elapsedRealtimeNanos <= lastValidFixNanos) return
         lastValidFixNanos = location.elapsedRealtimeNanos
         _location.value = location
-        if (!NavigationSimulator.isRunning) NavigationEngine.updateLocation(location)
+        if (!NavigationSimulator.isRunning) NavigationEngines.real.updateLocation(location)
 
         val speed = if (location.hasSpeed()) {
             location.speed * 3.6f
@@ -458,7 +460,7 @@ class NavigationService : Service(), LocationListener {
         lastValidFixNanos = 0L
         _location.value = null
         _status.value = "GPS 已關閉"
-        if (!NavigationSimulator.isRunning) NavigationEngine.onLocationUnavailable()
+        if (!NavigationSimulator.isRunning) NavigationEngines.real.onLocationUnavailable()
         tickRerouter()
         publishNotification()
     }
@@ -498,7 +500,7 @@ class NavigationService : Service(), LocationListener {
         _rerouting.value = ReroutingState()
         providerEnabled = false
         NavigationSimulator.stop()
-        NavigationEngine.stop()
+        NavigationEngines.real.stop()
         originalDestination = null
 
         if (::locationManager.isInitialized) {
