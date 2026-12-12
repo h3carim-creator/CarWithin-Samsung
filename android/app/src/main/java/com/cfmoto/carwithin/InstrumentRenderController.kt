@@ -42,6 +42,11 @@ class InstrumentRenderController : AutoCloseable {
         val schedulerTicks: Long = 0,
         val stateUpdates: Long = 0,
         val mapUpdates: Long = 0,
+        val stateExpiryEvents: Long = 0,
+        val incompatibleMaps: Long = 0,
+        val degradedFrames: Long = 0,
+        val safetyRecoveries: Long = 0,
+        val stateExpired: Boolean = false,
         val mapMetrics: InstrumentMapMetrics.Report = InstrumentMapMetrics.Report()
     )
 
@@ -66,6 +71,9 @@ class InstrumentRenderController : AutoCloseable {
     private var renderedRevision = -1L
     private var sleepBaseline = 0L
     private var lastStateUpdate = -1L
+    private var latestStateAt = -1L
+    private var latestDegraded = false
+    private var expired = false
     private var lastMapUpdate = -1L
     fun powerSample(requested: Boolean, held: Boolean) = synchronized(lock) {
         val d = _diagnostics.value
@@ -84,7 +92,7 @@ class InstrumentRenderController : AutoCloseable {
         // Never expose an old frame after a source/profile transition.
         if (state?.routeSource != value.routeSource || state?.profile != value.profile ||
             state?.routePoints != value.routePoints || state?.night != value.night ||
-            state?.expandMap != value.expandMap || state?.positionReliable != value.positionReliable) {
+            state?.expandMap != value.expandMap || state?.positionReliable != value.positionReliable || state?.guidanceStatus != value.guidanceStatus) {
             map?.recycle(); map = null; mapAt = -1L
             generation++
             latest?.recycle()
@@ -94,6 +102,10 @@ class InstrumentRenderController : AutoCloseable {
         val diag = _diagnostics.value
         if (diag.running) _diagnostics.value = diag.copy(stateUpdates = diag.stateUpdates + 1,
             stateGapMs = maxOf(diag.stateGapMs, if (lastStateUpdate >= 0) at - lastStateUpdate else 0L))
+        if (expired) {
+            expired = false; generation++; revision++; latest?.recycle(); latest = null
+            _diagnostics.value = _diagnostics.value.copy(stateExpired = false, safetyRecoveries = _diagnostics.value.safetyRecoveries + 1)
+        }
         lastStateUpdate = at
         val next = value.copy(routePoints = value.routePoints.toList())
         if (state != next) { state = next; revision++ }
@@ -113,8 +125,12 @@ class InstrumentRenderController : AutoCloseable {
     }
 
     /** Copies caller-owned map; no mutable bitmap crosses threads. */
-    fun submitMap(value: Bitmap?, capturedAtMs: Long = -1L) = synchronized(lock) {
+    fun submitMap(value: Bitmap?, capturedAtMs: Long = -1L, expected: InstrumentNavigationState? = null) = synchronized(lock) {
         check(!closed)
+        if (value != null && (expected == null || !compatibleMap(expected) || !InstrumentSafetyPolicy.fresh(SystemClock.elapsedRealtime(), capturedAtMs, InstrumentSafetyPolicy.MAP_MS))) {
+            _diagnostics.value = _diagnostics.value.copy(incompatibleMaps = _diagnostics.value.incompatibleMaps + 1)
+            return@synchronized
+        }
         val copy = value?.takeIf { !it.isRecycled && state?.routeSource == InstrumentRouteSource.SIMULATION }
             ?.copy(Bitmap.Config.ARGB_8888, false)
         if (copy == null && map != null) {
@@ -132,6 +148,21 @@ class InstrumentRenderController : AutoCloseable {
         revision++
     }
 
+    private fun compatibleMap(expected: InstrumentNavigationState): Boolean {
+        val s = state ?: return false
+        return !expired && InstrumentSafetyPolicy.fresh(SystemClock.elapsedRealtime(), lastStateUpdate, InstrumentSafetyPolicy.STATE_MS) &&
+            s.routeSource == expected.routeSource && s.profile == expected.profile && s.routePoints == expected.routePoints &&
+            s.night == expected.night && s.expandMap == expected.expandMap && s.positionReliable == expected.positionReliable && s.guidanceStatus == expected.guidanceStatus
+    }
+    fun hasFreshFrame(): Boolean = synchronized(lock) {
+        val now = SystemClock.elapsedRealtime()
+        val at = _diagnostics.value.lastFrameAtMs ?: return@synchronized false
+        latest != null && _diagnostics.value.running && InstrumentSafetyPolicy.fresh(now, at, InstrumentSafetyPolicy.FRAME_MS) &&
+            (latestDegraded || InstrumentSafetyPolicy.fresh(now, latestStateAt, InstrumentSafetyPolicy.STATE_MS)) &&
+            (latestMapAt < 0 || InstrumentSafetyPolicy.fresh(now, latestMapAt, InstrumentSafetyPolicy.MAP_MS))
+    }
+    fun workerAlive(): Boolean = synchronized(lock) { job?.isActive == true }
+
     /** 1–10 FPS for this buffered preview; only render changed snapshots. */
     fun start(fps: Int = 2) = synchronized(lock) {
         check(!closed)
@@ -142,7 +173,7 @@ class InstrumentRenderController : AutoCloseable {
         session++
         val token = session
         sleepBaseline = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
-        lastStateUpdate = -1L; lastMapUpdate = -1L
+        lastStateUpdate = -1L; lastMapUpdate = -1L; expired = false; latestStateAt = -1L; latestDegraded = false
         mapMetrics.reset()
         _diagnostics.value = Diagnostics(running = true, targetFps = fps, startedAt = SystemClock.elapsedRealtime())
         val interval = 1000L / fps
@@ -168,7 +199,7 @@ class InstrumentRenderController : AutoCloseable {
         }
     }
 
-    private data class Work(val state: InstrumentNavigationState, val generation: Long, val revision: Long, val map: Bitmap?, val mapAt: Long, val target: Bitmap)
+    private data class Work(val state: InstrumentNavigationState, val generation: Long, val revision: Long, val map: Bitmap?, val mapAt: Long, val target: Bitmap, val stateAt: Long, val degraded: Boolean)
 
     private fun renderPending(token: Long) {
         val work = synchronized(lock) {
@@ -179,12 +210,19 @@ class InstrumentRenderController : AutoCloseable {
                 _diagnostics.value = _diagnostics.value.copy(mapMetrics = mapMetrics.report())
                 map?.recycle(); map = null; mapAt = -1L; revision++; generation++; latest?.recycle(); latest = null
             }
+            if (state != null && !expired && !InstrumentSafetyPolicy.fresh(now, lastStateUpdate, InstrumentSafetyPolicy.STATE_MS)) {
+                expired = true; generation++; revision++; latest?.recycle(); latest = null
+                map?.recycle(); map = null; mapAt = -1L
+                _diagnostics.value = _diagnostics.value.copy(stateExpired = true, stateExpiryEvents = _diagnostics.value.stateExpiryEvents + 1)
+            }
+            if (expired) revision++ // Refresh the explicit unavailable screen, never old guidance.
             if (revision == renderedRevision) {
                 val d = _diagnostics.value
                 _diagnostics.value = d.copy(unchangedSkips = d.unchangedSkips + 1)
                 return
             }
-            val snapshot = state ?: return
+            val original = state ?: return
+            val snapshot = if (expired) InstrumentSafetyPolicy.degraded(original, System.currentTimeMillis()) else original
             val d = snapshot.profile.display
             require(d.widthPx in 1..2048 && d.heightPx in 1..2048)
             val reusable = spare?.takeIf { it.width == d.widthPx && it.height == d.heightPx }
@@ -197,7 +235,7 @@ class InstrumentRenderController : AutoCloseable {
             val diag = _diagnostics.value
             _diagnostics.value = diag.copy(frameAllocations = diag.frameAllocations + if (reusable == null) 1 else 0,
                 frameReuses = diag.frameReuses + if (reusable != null) 1 else 0)
-            Work(snapshot, generation, revision, mapCopy, mapAt, target)
+            Work(snapshot, generation, revision, mapCopy, mapAt, target, lastStateUpdate, expired)
         }
         val started = SystemClock.elapsedRealtime()
         var failure: String? = "Render did not complete"
@@ -209,6 +247,7 @@ class InstrumentRenderController : AutoCloseable {
                 rendering = false
                 val now = SystemClock.elapsedRealtime()
                 if (closed || generation != work.generation || !_diagnostics.value.running ||
+                    (!work.degraded && !InstrumentSafetyPolicy.fresh(now, work.stateAt, InstrumentSafetyPolicy.STATE_MS)) ||
                     (work.map != null && now - work.mapAt !in 0L..5000L)) {
                     work.target.recycle()
                     if (session == token && _diagnostics.value.running && work.map != null && now - work.mapAt !in 0L..5000L) {
@@ -221,6 +260,7 @@ class InstrumentRenderController : AutoCloseable {
                     _diagnostics.value = _diagnostics.value.copy(error = failure, lastFrameAtMs = null, renderErrors = _diagnostics.value.renderErrors + 1)
                 } else {
                     spare?.recycle(); spare = latest; latest = work.target
+                    latestStateAt = work.stateAt; latestDegraded = work.degraded
                     latestMapAt = if (work.map != null) work.mapAt else -1L
                     renderedRevision = work.revision
                     val elapsed = now - started
@@ -229,6 +269,7 @@ class InstrumentRenderController : AutoCloseable {
                     val minute = (now - old.startedAt) / 60000L
                     val history = (old.history + (minute to ((old.history[minute] ?: 0L) + 1L))).filterKeys { it >= minute - 179L }
                     _diagnostics.value = _diagnostics.value.copy(frames = _diagnostics.value.frames + 1,
+                        degradedFrames = old.degradedFrames + if (work.degraded) 1 else 0,
                         lastRenderMs = elapsed, peakRenderMs = maxOf(_diagnostics.value.peakRenderMs, elapsed),
                         lastFrameAtMs = now, error = null, lastSuccessAt = now,
                         longestGapMs = maxOf(old.longestGapMs, now - maxOf(old.startedAt, old.lastSuccessAt)),
@@ -243,7 +284,7 @@ class InstrumentRenderController : AutoCloseable {
     fun copyLatestFrame(maxAgeMs: Long = 2000L): Bitmap? = synchronized(lock) {
         require(maxAgeMs >= 0)
         val at = _diagnostics.value.lastFrameAtMs ?: return@synchronized null
-        if (closed || !_diagnostics.value.running || SystemClock.elapsedRealtime() - at !in 0L..maxAgeMs || (latestMapAt >= 0 && SystemClock.elapsedRealtime() - latestMapAt !in 0L..5000L)) null
+        if (!hasFreshFrame() || closed || !_diagnostics.value.running || SystemClock.elapsedRealtime() - at !in 0L..maxAgeMs || (latestMapAt >= 0 && SystemClock.elapsedRealtime() - latestMapAt !in 0L..5000L)) null
         else latest?.copy(Bitmap.Config.ARGB_8888, false)
     }
 
