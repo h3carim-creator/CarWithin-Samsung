@@ -101,6 +101,7 @@ fun NavigationMap(
     fun clearRoute() {
         NavigationSimulator.stop()
         NavigationService.setNavigationDestination(null)
+        NavigationService.invalidateVoiceSession()
         NavigationEngines.real.stop()
         requestId++
         routeJob?.cancel()
@@ -408,7 +409,7 @@ fun NavigationMap(
                 if (manualMessage.isNotBlank()) Text(manualMessage)
             }
             OutlinedButton(
-                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else { NavigationEngines.real.stop(); NavigationService.setNavigationDestination(null) } },
+                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else { NavigationService.invalidateVoiceSession(); NavigationEngines.real.stop(); NavigationService.setNavigationDestination(null) } },
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (sim.running) "停止模擬" else "結束導航") }
         }
@@ -586,6 +587,7 @@ fun NavigationMap(
                     if (selectedRoute != null && fix != null && !fix.isFromMockProvider && fix.provider != "CarWithinSimulator" && NavigationService.running.value && !NavigationSimulator.isRunning && NavigationEngines.real.state.value.status == NavigationStatus.IDLE) {
                         NavigationService.setNavigationDestination(RealRouteStore.destination?.let { LatLng(it.latitude, it.longitude) } ?: selectedRoute.points.last())
                         manualMessage = ""
+                        NavigationService.invalidateVoiceSession()
                         NavigationEngines.real.start(selectedRoute)
                         NavigationEngines.real.updateLocation(fix)
                         followLocation = true
