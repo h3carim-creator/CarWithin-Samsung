@@ -38,6 +38,7 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
         if (position.latitude !in -85.0..85.0 || position.longitude !in -180.0..180.0) return
         val speed = NavigationEngines.simulation.state.value.speedKmh
         camera.update(s, speed, s.bearing?.toDouble() ?: camera.bearing, now)
+        val session = NavigationEngines.simulation.sessionId
         val token = generation
         val request = InstrumentMapRenderer.Request(position.latitude, position.longitude,
             zoom = camera.zoom, bearing = camera.bearing, expanded = s.expandMap,
@@ -46,16 +47,16 @@ class InstrumentBackgroundMap(context: Context, private val controller: Instrume
         renderer.render(request, fault = fault) { result ->
             if (result is InstrumentMapRenderer.Result.Ready) {
                 try {
-                    if (!closed && token == generation && key == next && NavigationSimulator.isRunning &&
+                    if (!closed && token == generation && session == NavigationEngines.simulation.sessionId && key == next && NavigationSimulator.isRunning &&
                         SystemClock.elapsedRealtime() - result.capturedAtMs in 0L..5000L) {
                         controller.recordMapResult(result.renderDurationMs)
                         controller.submitMap(result.bitmap, result.capturedAtMs, if (fault == InstrumentFault.INCOMPATIBLE) s.copy(night = !s.night) else s)
                         capturedAt = result.capturedAtMs
-                    } else if (!closed && token == generation && key == next && NavigationSimulator.isRunning) {
+                    } else if (!closed && token == generation && session == NavigationEngines.simulation.sessionId && key == next && NavigationSimulator.isRunning) {
                         controller.recordMapResult(result.renderDurationMs, rejected = true)
                     }
                 } finally { result.bitmap.recycle() }
-            } else if (result is InstrumentMapRenderer.Result.Failed && !closed && token == generation && key == next && NavigationSimulator.isRunning) {
+            } else if (result is InstrumentMapRenderer.Result.Failed && !closed && token == generation && session == NavigationEngines.simulation.sessionId && key == next && NavigationSimulator.isRunning) {
                 controller.recordMapResult(null, failure = result.message)
             }
         }
