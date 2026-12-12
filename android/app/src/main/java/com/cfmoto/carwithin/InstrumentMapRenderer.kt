@@ -110,9 +110,10 @@ class InstrumentMapRenderer(context: Context) : AutoCloseable {
                     try {
                         val bitmap = snapshot.bitmap.copy(Bitmap.Config.ARGB_8888, true)
                             ?: error("Cannot copy map bitmap")
-                        drawOverlay(bitmap, request) { point ->
+                        try { drawOverlay(bitmap, request) { point ->
                             snapshot.pixelForLatLng(LatLng(point.latitude, point.longitude))
                         }
+                        } catch (e: Throwable) { bitmap.recycle(); throw e }
                         finish(Result.Ready(request, bitmap, now, SystemClock.elapsedRealtime() - now))
                     } catch (e: Exception) {
                         finish(Result.Failed(request, e.message ?: "Map overlay failed"))
