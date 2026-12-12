@@ -62,6 +62,15 @@ class NavigationService : Service(), LocationListener {
             controller.applySettings(VoicePreferences.state.value)
             return controller.testVoice()
         }
+        private val _instrumentFault = MutableStateFlow(InstrumentFault.NONE)
+        val instrumentFault = _instrumentFault.asStateFlow()
+        fun setInstrumentFault(value: InstrumentFault) {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            if (!_instrumentRunning.value || !NavigationSimulator.isRunning) return
+            val sync = instance?.instrument ?: return
+            sync.setFault(value)
+            _instrumentFault.value = value
+        }
         private val _instrumentRunning = MutableStateFlow(false)
         val instrumentRunning = _instrumentRunning.asStateFlow()
         private val _instrumentDiagnostics = MutableStateFlow(InstrumentRenderController.Diagnostics())
@@ -189,6 +198,7 @@ class NavigationService : Service(), LocationListener {
     }
 
     private fun stopInstrument() {
+        _instrumentFault.value = InstrumentFault.NONE
         releaseInstrumentWakeLock()
         _instrumentRunning.value = false
         instrumentJob?.cancel()
