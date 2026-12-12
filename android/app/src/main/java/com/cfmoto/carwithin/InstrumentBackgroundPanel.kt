@@ -50,7 +50,7 @@ fun InstrumentBackgroundPanel() {
                     val d = NavigationService.instrumentDiagnostics.value
                     val now = SystemClock.elapsedRealtime()
                     age = d.lastFrameAtMs?.let { (now - it).coerceAtLeast(0L) }
-                    if (age == null || (age ?: 0L) > 2000L || !NavigationService.instrumentRunning.value || !NavigationSimulator.isRunning) {
+                    if (!NavigationService.hasFreshInstrumentFrame() || age == null || (age ?: 0L) > 2000L || !NavigationService.instrumentRunning.value || !NavigationSimulator.isRunning) {
                         frame = null; lastCopied = null
                     } else if (lastCopied != d.frames) {
                         frame = NavigationService.copyInstrumentFrame()
@@ -95,7 +95,7 @@ fun InstrumentBackgroundPanel() {
         if (running && sim.running && image != null) {
             Image(bitmap = image.asImageBitmap(), contentDescription = "Latest background simulation frame",
                 modifier = Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height))
-        } else Text("Waiting for background frame / stopped")
+        } else Text(if (running) "DISPLAY UNAVAILABLE" else "Waiting for background frame / stopped")
         Text("Rendered frames: ${diagnostics.frames}")
         Text("Observed FPS (foreground sample): ${observedFps?.let { String.format(Locale.US, "%.2f", it) } ?: "—"}")
         Text("Frame allocations: ${diagnostics.frameAllocations} · reuses: ${diagnostics.frameReuses}")
@@ -128,6 +128,8 @@ fun InstrumentBackgroundPanel() {
             "Snapshot failures: ${m.failures}; timeouts: ${m.timeouts}; rejected ready: ${m.rejected}",
             "Map expiry events: ${m.expiredEvents}; no-map frames: ${m.noMapFrames}; stale published frames: ${m.stalePublishedFrames}",
             "Last published map age: ${m.lastPublishedMapAgeMs?.let { "$it ms" } ?: "—"}",
+            "State expiry events: ${d.stateExpiryEvents}; state expired: ${d.stateExpired}",
+            "Incompatible map rejections: ${d.incompatibleMaps}; navigation degraded frames: ${d.degradedFrames}; safety recoveries: ${d.safetyRecoveries}",
             "Unchanged frame skips: ${d.unchangedSkips}", "Interactive now: ${context.getSystemService(android.os.PowerManager::class.java).isInteractive}").joinToString("\n")
         HorizontalDivider()
         Text(report)
