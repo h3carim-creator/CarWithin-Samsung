@@ -63,7 +63,7 @@ internal object RealInstrumentOutputGate {
         val fresh = fix != null && fix.provider == android.location.LocationManager.GPS_PROVIDER &&
             !fix.isFromMockProvider && fix.hasAccuracy() && fix.accuracy.isFinite() &&
             fix.accuracy in 0f..50f && fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0 &&
-            InstrumentSafetyPolicy.fresh(now, fix.elapsedRealtimeNanos / 1000000L, 3000L)
+            GateSafetyChecks.fresh(now, fix.elapsedRealtimeNanos / 1000000L, 3000L)
         return GpsStamp(fix?.elapsedRealtimeNanos, fresh, fix?.latitude, fix?.longitude, fix?.accuracy)
     }
 
@@ -77,17 +77,16 @@ internal object RealInstrumentOutputGate {
         if (!NavigationService.running.value) return Rejection.SERVICE_STOPPED
         if (NavigationSimulator.isRunning) return Rejection.SIMULATION_ACTIVE
         val engine = NavigationEngines.real
-        if (engine.sessionId != ticket.sessionId) return Rejection.SESSION_CHANGED
         val now = SystemClock.elapsedRealtime()
-        if (!InstrumentSafetyPolicy.fresh(now, ticket.capturedAtMs,
-                InstrumentSafetyPolicy.STATE_MS)) return Rejection.EXPIRED
-        if (engine.getCurrentRoute() !== ticket.route || RealRouteStore.route !== ticket.route)
-            return Rejection.ROUTE_MISMATCH
-        if (ticket.route.origin != NavigationRouteOrigin.REAL) return Rejection.ROUTE_SOURCE_INVALID
-        if (gpsStamp(now) != ticket.gps) return Rejection.GPS_CHANGED
         val reroute = NavigationService.currentRealRerouting() ?: return Rejection.SERVICE_STOPPED
-        if (reroute != ticket.reroute || (reroute.retryAtElapsedMs > now) != ticket.retryPending) return Rejection.REROUTE_CHANGED
-        if (engine.state.value !== ticket.navigation) return Rejection.STATE_CHANGED
-        return null
+        val facts = GateSafetyChecks.Facts(
+            sessionMatches = engine.sessionId == ticket.sessionId,
+            fresh = GateSafetyChecks.fresh(now, ticket.capturedAtMs, InstrumentSafetyPolicy.STATE_MS),
+            routeMatches = engine.getCurrentRoute() === ticket.route && RealRouteStore.route === ticket.route,
+            realOrigin = ticket.route.origin == NavigationRouteOrigin.REAL,
+            gpsMatches = gpsStamp(now) == ticket.gps,
+            rerouteMatches = reroute == ticket.reroute && (reroute.retryAtElapsedMs > now) == ticket.retryPending,
+            stateMatches = engine.state.value === ticket.navigation)
+        return GateSafetyChecks.validate(facts)?.let { Rejection.valueOf(it.name) }
     }
 }

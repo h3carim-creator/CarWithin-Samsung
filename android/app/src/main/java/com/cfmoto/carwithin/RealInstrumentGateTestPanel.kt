@@ -36,6 +36,7 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
     var expectedPass by remember { mutableStateOf(0) }
     var expectedFail by remember { mutableStateOf(0) }
     var inconclusive by remember { mutableStateOf(0) }
+    var policyReport by remember { mutableStateOf("Not run") }
     var busy by remember { mutableStateOf(false) }
     var events by remember { mutableStateOf(emptyList<String>()) }
     fun log(message: String) {
@@ -111,17 +112,24 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
                 } finally { busy = false }
             }
         }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Wrong-thread Test") }
+        OutlinedButton(onClick = {
+            val results = GateSafetyChecks.runTests()
+            policyReport = "Pure policy checks: ${results.count { it.passed }}/${results.size}\n" +
+                results.joinToString("\n") { "${if (it.passed) "PASS" else "FAIL"}: ${it.name}" }
+            log("Pure policy suite: ${results.count { it.passed }}/${results.size}")
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Run Deterministic Policy Tests") }
+        Text(policyReport)
         Text("Capture: $captureResult\nLast validation: $validationResult")
         Text("Saved ticket (historical, not live permission)", style = MaterialTheme.typography.titleMedium)
         Text(details)
         Text(stats)
         OutlinedButton(onClick = {
-            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n$stats\n${events.joinToString("\n")}"
+            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n$stats\n$policyReport\n${events.joinToString("\n")}"
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Gate diagnostics", report))
         }, modifier = Modifier.fillMaxWidth()) { Text("Copy Diagnostic Report") }
         OutlinedButton(onClick = {
             ticket = null; captureResult = "Not tested"; validationResult = "Not tested"
-            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList()
+            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList(); policyReport = "Not run"
         }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Clear Diagnostics") }
         Text("Recent events (last 100)", style = MaterialTheme.typography.titleMedium)
         Text(events.joinToString("\n"), style = MaterialTheme.typography.bodySmall)

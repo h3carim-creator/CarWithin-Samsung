@@ -126,7 +126,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
                 ensureActive()
                 val nav = engine.state.value
                 val current = latestFix
-                if (NavigationSimulator.isRunning != simulation || token != generation || session != engine.sessionId || engine.getCurrentRoute() !== oldRoute ||
+                if (NavigationSimulator.isRunning != simulation || !GateSafetyChecks.callbackCurrent(token, generation, session, engine.sessionId) || engine.getCurrentRoute() !== oldRoute ||
                     !nav.active || !nav.gpsReliable || !validFix(current) ||
                     (!manual && nav.status != NavigationStatus.OFF_ROUTE)) return@launch
                 // Reject responses whose origin has become too stale while travelling.
@@ -150,14 +150,14 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (token == generation && session == engine.sessionId) {
+                if (GateSafetyChecks.callbackCurrent(token, generation, session, engine.sessionId)) {
                     failures = (failures + 1).coerceAtMost(4)
                     nextAllowed = SystemClock.elapsedRealtime() + 30000L * (1L shl (failures - 1))
                     _state.value = _state.value.copy(requesting = false,
                         message = "重新規劃失敗，保留原路線：${e.message ?: "未知錯誤"}", retryAtElapsedMs = nextAllowed)
                 }
             } finally {
-                if (token == generation && session == engine.sessionId) {
+                if (GateSafetyChecks.callbackCurrent(token, generation, session, engine.sessionId)) {
                     job = null
                     manualRequest = false
                     if (_state.value.requesting) _state.value = _state.value.copy(requesting = false, message = "重新規劃已取消")
