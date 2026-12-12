@@ -39,25 +39,25 @@ data class NavigationState(
     val gpsReliable: Boolean = false
 )
 
-object NavigationEngine {
+class NavigationEngineCore internal constructor() {
 
-    private const val EARTH_RADIUS = 6371000.0
+    private val EARTH_RADIUS = 6371000.0
 
-    private const val MAX_GPS_ACCURACY = 50f
+    private val MAX_GPS_ACCURACY = 50f
 
-    private const val MAX_FIX_AGE_MS = 10000L
+    private val MAX_FIX_AGE_MS = 10000L
 
-    private const val OFF_ROUTE_DISTANCE = 45.0
+    private val OFF_ROUTE_DISTANCE = 45.0
 
-    private const val OFF_ROUTE_CONFIRMATIONS = 4
+    private val OFF_ROUTE_CONFIRMATIONS = 4
 
-    private const val ARRIVAL_DISTANCE = 25.0
+    private val ARRIVAL_DISTANCE = 25.0
 
-    private const val ARRIVAL_CONFIRMATIONS = 3
+    private val ARRIVAL_CONFIRMATIONS = 3
 
-    private const val SEARCH_BEHIND = 30
+    private val SEARCH_BEHIND = 30
 
-    private const val SEARCH_AHEAD = 250
+    private val SEARCH_AHEAD = 250
 
     private val _state =
         MutableStateFlow(NavigationState())
@@ -815,4 +815,21 @@ object NavigationEngine {
             EARTH_RADIUS *
             asin(sqrt(a.coerceIn(0.0, 1.0)))
     }
+}
+
+/** Legacy entry point remains unchanged until callers are migrated together. */
+object NavigationEngine {
+    internal val legacy = NavigationEngineCore()
+    val state = legacy.state
+    fun start(newRoute: MotorcycleRoute) = legacy.start(newRoute)
+    fun stop() = legacy.stop()
+    fun getCurrentRoute(): MotorcycleRoute? = legacy.getCurrentRoute()
+    fun onLocationUnavailable() = legacy.onLocationUnavailable()
+    fun updateLocation(location: Location) = legacy.updateLocation(location)
+}
+
+/** Independent cores; not wired to production callers in this stage. */
+internal object NavigationEngines {
+    val real = NavigationEngineCore()
+    val simulation = NavigationEngineCore()
 }
