@@ -51,6 +51,10 @@ class InstrumentRenderController : AutoCloseable {
     )
 
     private val lock = Any()
+    private var publishingFrozen = false
+    fun freezePublishing(value: Boolean) = synchronized(lock) {
+        if (publishingFrozen != value) { publishingFrozen = value; generation++; revision++ }
+    }
     private val mapMetrics = InstrumentMapMetrics()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val renderer = InstrumentFrameRenderer()
@@ -203,7 +207,7 @@ class InstrumentRenderController : AutoCloseable {
 
     private fun renderPending(token: Long) {
         val work = synchronized(lock) {
-            if (closed || session != token || !_diagnostics.value.running || rendering) return
+            if (closed || session != token || !_diagnostics.value.running || rendering || publishingFrozen) return
             val now = SystemClock.elapsedRealtime()
             if (map != null && now - mapAt !in 0L..5000L) {
                 mapMetrics.expired()
@@ -246,7 +250,7 @@ class InstrumentRenderController : AutoCloseable {
             synchronized(lock) {
                 rendering = false
                 val now = SystemClock.elapsedRealtime()
-                if (closed || generation != work.generation || !_diagnostics.value.running ||
+                if (closed || generation != work.generation || !_diagnostics.value.running || publishingFrozen ||
                     (!work.degraded && !InstrumentSafetyPolicy.fresh(now, work.stateAt, InstrumentSafetyPolicy.STATE_MS)) ||
                     (work.map != null && now - work.mapAt !in 0L..5000L)) {
                     work.target.recycle()
