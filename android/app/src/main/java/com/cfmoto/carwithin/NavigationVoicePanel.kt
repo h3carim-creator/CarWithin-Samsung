@@ -13,7 +13,10 @@ fun NavigationVoicePanel() {
     val settings by VoicePreferences.state.collectAsState()
     val status by NavigationService.voiceStatus.collectAsState()
     val running by NavigationService.running.collectAsState()
-    val nav by NavigationEngine.state.collectAsState()
+    val realNav by NavigationEngines.real.state.collectAsState()
+    val simNav by NavigationEngines.simulation.state.collectAsState()
+    val sim by NavigationSimulator.state.collectAsState()
+    val nav = if (sim.running) simNav else realNav
     var expanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     fun save(value: VoiceSettings) { VoicePreferences.save(context,value); message = "" }
