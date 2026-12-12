@@ -36,6 +36,7 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
     var expectedPass by remember { mutableStateOf(0) }
     var expectedFail by remember { mutableStateOf(0) }
     var inconclusive by remember { mutableStateOf(0) }
+    var routeReport by remember { mutableStateOf("Route & renderer: Not run") }
     var sessionReport by remember { mutableStateOf("Session integration: Not run") }
     var policyReport by remember { mutableStateOf("Not run") }
     var busy by remember { mutableStateOf(false) }
@@ -153,6 +154,16 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
                 finally { busy = false }
             }
         }, enabled = !busy && !observing, modifier = Modifier.fillMaxWidth()) { Text("Run Session Integration Tests") }
+        OutlinedButton(onClick = {
+            busy = true
+            scope.launch {
+                try { routeReport = RouteRendererSafetyTests.run() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { routeReport = "Route & renderer ERROR: ${e.message}" }
+                finally { busy = false }
+            }
+        }, enabled = !busy && !observing, modifier = Modifier.fillMaxWidth()) { Text("Run Route & Renderer Safety Tests") }
+        Text(routeReport)
         Text(sessionReport)
         Text(policyReport)
         Text("Capture: $captureResult\nLast validation: $validationResult")
@@ -160,12 +171,12 @@ internal fun RealInstrumentGateTestPanel(onBack: () -> Unit) {
         Text(details)
         Text(stats)
         OutlinedButton(onClick = {
-            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n $stats\n$policyReport\n$sessionReport\n$timingReport\n${events.joinToString("\n")}"
+            val report = "REAL-only Gate diagnostics\nVehicle transmission disabled\n$live\nCapture: $captureResult\nLast validation: $validationResult\n$details\n $stats\n$policyReport\n$sessionReport\n$routeReport\n$timingReport\n${events.joinToString("\n")}"
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Gate diagnostics", report))
         }, modifier = Modifier.fillMaxWidth()) { Text("Copy Diagnostic Report") }
         OutlinedButton(onClick = {
             ticket = null; captureResult = "Not tested"; validationResult = "Not tested"
-            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList(); policyReport = "Not run"; sessionReport = "Session integration: Not run"; timingReport = "GPS Timing Diagnostics: Not run"
+            accepted = 0; rejected = 0; valid = 0; invalid = 0; expectedPass = 0; expectedFail = 0; inconclusive = 0; events = emptyList(); policyReport = "Not run"; sessionReport = "Session integration: Not run"; routeReport = "Route & renderer: Not run"; timingReport = "GPS Timing Diagnostics: Not run"
         }, enabled = !busy && !observing, modifier = Modifier.fillMaxWidth()) { Text("Clear Diagnostics") }
         Text("Recent events (last 100)", style = MaterialTheme.typography.titleMedium)
         Text(events.joinToString("\n"), style = MaterialTheme.typography.bodySmall)

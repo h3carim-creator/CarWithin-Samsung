@@ -10,9 +10,13 @@ internal object RealRouteStore {
     fun updateReal(value: MotorcycleRoute, target: SearchPlace?) {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!NavigationSimulator.isRunning)
-        require(value.origin == NavigationRouteOrigin.REAL)
+        requireRealOrigin(value)
         route = value
         destination = target
+    }
+
+    internal fun requireRealOrigin(value: MotorcycleRoute) {
+        require(value.origin == NavigationRouteOrigin.REAL)
     }
 
     fun clear() {

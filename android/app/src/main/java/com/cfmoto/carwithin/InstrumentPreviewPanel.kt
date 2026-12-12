@@ -62,7 +62,7 @@ fun InstrumentPreviewPanel(onSettings: () -> Unit) {
     val points = listOf(LatLng(1.85, 102.93), LatLng(1.852, 102.93), LatLng(1.852, 102.931))
     val route = MotorcycleRoute(points, 28.5, 1680.0, listOf(
         RouteManeuver(turn, "Turn", "Turn", listOf("Jalan Maju"), if (next) 0.08 else 1.0, 10.0, 0, 1),
-        RouteManeuver(10, "Turn right", "Turn right", listOf("Jalan Example"), 1.0, 60.0, 1, 2)))
+        RouteManeuver(10, "Turn right", "Turn right", listOf("Jalan Example"), 1.0, 60.0, 1, 2)), NavigationRouteOrigin.SIMULATION)
     val nav = NavigationState(status = when(status) {
         "GPS LOST" -> NavigationStatus.WAITING_GPS
         "ARRIVED" -> NavigationStatus.ARRIVED

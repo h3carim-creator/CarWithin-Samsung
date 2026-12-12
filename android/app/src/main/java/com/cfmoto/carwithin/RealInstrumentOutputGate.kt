@@ -27,6 +27,27 @@ internal object RealInstrumentOutputGate {
         val state: InstrumentNavigationState
     ) {
         companion object {
+            internal fun sessionChecks(): List<GateSafetyChecks.Check> {
+                check(Looper.myLooper() == Looper.getMainLooper())
+                val engine = NavigationEngineCore(false)
+                val route = MotorcycleRoute(listOf(org.maplibre.android.geometry.LatLng(1.0, 103.0), org.maplibre.android.geometry.LatLng(1.01, 103.0)), 1.1, 120.0, emptyList(), NavigationRouteOrigin.REAL)
+                val now = 10000L
+                val gps = GpsStamp(null, false, null, null, null)
+                val reroute = ReroutingState()
+                try {
+                    engine.start(route)
+                    val nav = engine.state.value
+                    val profile = VehicleProfiles.CFMOTO_450CL_C
+                    val state = InstrumentStateFactory.build(profile, TelemetryMode.REAL, VehicleTelemetry(profile.id), nav, route, InstrumentRouteSource.REAL, now, now)
+                    val ticket = Ticket(engine.sessionId, now, route, nav, gps, reroute, false, state)
+                    val current = validateSnapshot(ticket, engine, route, gps, reroute, now) == null
+                    engine.stop()
+                    engine.start(route)
+                    val changed = validateSnapshot(ticket, engine, route, gps, reroute, now + 1) == Rejection.SESSION_CHANGED
+                    val expired = validateSnapshot(ticket, engine, route, gps, reroute, now + 2001) == Rejection.SESSION_CHANGED
+                    return listOf(GateSafetyChecks.Check("Current isolated ticket valid", current), GateSafetyChecks.Check("Old ticket after same-route restart", changed), GateSafetyChecks.Check("Session rejection precedes expiry", expired))
+                } finally { engine.stop() }
+            }
             internal fun capture(): Result {
                 if (Looper.myLooper() != Looper.getMainLooper()) return Result.Rejected(Rejection.WRONG_THREAD)
                 if (!NavigationService.running.value) return Result.Rejected(Rejection.SERVICE_STOPPED)
@@ -82,12 +103,16 @@ internal object RealInstrumentOutputGate {
         val nowNanos = SystemClock.elapsedRealtimeNanos()
         val now = nowNanos / GpsTimePolicy.NS_PER_MS
         val reroute = NavigationService.currentRealRerouting() ?: return Rejection.SERVICE_STOPPED
+        return validateSnapshot(ticket, engine, RealRouteStore.route, gpsStamp(fix, nowNanos), reroute, now)
+    }
+
+    private fun validateSnapshot(ticket: Ticket, engine: NavigationEngineCore, storedRoute: MotorcycleRoute?, gps: GpsStamp, reroute: ReroutingState, now: Long): Rejection? {
         val facts = GateSafetyChecks.Facts(
             sessionMatches = engine.sessionId == ticket.sessionId,
             fresh = GateSafetyChecks.fresh(now, ticket.capturedAtMs, InstrumentSafetyPolicy.STATE_MS),
-            routeMatches = engine.getCurrentRoute() === ticket.route && RealRouteStore.route === ticket.route,
+            routeMatches = engine.getCurrentRoute() === ticket.route && storedRoute === ticket.route,
             realOrigin = ticket.route.origin == NavigationRouteOrigin.REAL,
-            gpsMatches = gpsStamp(fix, nowNanos) == ticket.gps,
+            gpsMatches = gps == ticket.gps,
             rerouteMatches = reroute == ticket.reroute && (reroute.retryAtElapsedMs > now) == ticket.retryPending,
             stateMatches = engine.state.value === ticket.navigation)
         return GateSafetyChecks.validate(facts)?.let { Rejection.valueOf(it.name) }

@@ -59,7 +59,8 @@ object InstrumentStateFactory {
         require(nowElapsedMs >= 0 && nowWallMillis >= 0)
         require(mode != TelemetryMode.REAL || !profile.previewOnly)
         val expected = if (mode == TelemetryMode.REAL) InstrumentRouteSource.REAL else InstrumentRouteSource.SIMULATION
-        val accepted = routeSource == expected
+        val expectedOrigin = if (mode == TelemetryMode.REAL) NavigationRouteOrigin.REAL else NavigationRouteOrigin.SIMULATION
+        val accepted = routeSource == expected && route != null && route.origin == expectedOrigin
         val nav = if (accepted) navigation else NavigationState()
         val safeRoute = if (accepted) route else null
         val status = when {
