@@ -52,7 +52,9 @@ fun NavigationMap(
     var simulatorExpanded by remember { mutableStateOf(NavigationSimulator.isRunning) }
     var simulatorError by remember { mutableStateOf("") }
     val running by NavigationService.running.collectAsState()
-    val nav by NavigationEngine.state.collectAsState()
+    val realNav by NavigationEngines.real.state.collectAsState()
+    val simNav by NavigationEngines.simulation.state.collectAsState()
+    val nav = if (sim.running) simNav else realNav
     val realReroute by NavigationService.rerouting.collectAsState()
     val simReroute by NavigationSimulator.rerouting.collectAsState()
     val reroute = if (sim.running) simReroute else realReroute
@@ -88,7 +90,7 @@ fun NavigationMap(
         mutableStateOf(true)
     }
 
-    var route by remember { mutableStateOf<MotorcycleRoute?>(if (NavigationSimulator.isRunning) NavigationEngine.getCurrentRoute() else RealRouteStore.route) }
+    var route by remember { mutableStateOf<MotorcycleRoute?>(if (NavigationSimulator.isRunning) NavigationEngines.simulation.getCurrentRoute() else RealRouteStore.route) }
     var routeLine by remember { mutableStateOf<Polyline?>(null) }
     var routing by remember { mutableStateOf(false) }
     var routeMessage by remember { mutableStateOf("") }
@@ -99,7 +101,7 @@ fun NavigationMap(
     fun clearRoute() {
         NavigationSimulator.stop()
         NavigationService.setNavigationDestination(null)
-        NavigationEngine.stop()
+        NavigationEngines.real.stop()
         requestId++
         routeJob?.cancel()
         routeJob = null
@@ -157,7 +159,7 @@ fun NavigationMap(
             if (disposed) return@getMapAsync
             map = mapLibreMap
             mapLibreMap.addOnMapLongClickListener { point ->
-                if (!mapReady || NavigationEngine.state.value.active || NavigationSimulator.isRunning) {
+                if (!mapReady || NavigationEngines.real.state.value.active || NavigationSimulator.isRunning) {
                     false
                 } else {
                     followLocation = false
@@ -210,7 +212,7 @@ fun NavigationMap(
 
     LaunchedEffect(nav, sim.running, reroute.successfulRequests, mapReady, map) {
         if (sim.running != NavigationSimulator.isRunning) return@LaunchedEffect
-        val latest = NavigationEngine.getCurrentRoute()
+        val latest = (if (sim.running) NavigationEngines.simulation else NavigationEngines.real).getCurrentRoute()
         if (latest != null && (nav.active || nav.arrived) && latest !== route) {
             route = latest
             arrivalTime = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -318,7 +320,7 @@ fun NavigationMap(
                 destinationMarker = currentMap.addMarker(
                     MarkerOptions().position(point).title(place.name)
                 )
-                if (!NavigationSimulator.isRunning && !NavigationEngine.state.value.active) {
+                if (!NavigationSimulator.isRunning && !NavigationEngines.real.state.value.active) {
                     currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(point, 16.0))
                 }
             }
@@ -406,7 +408,7 @@ fun NavigationMap(
                 if (manualMessage.isNotBlank()) Text(manualMessage)
             }
             OutlinedButton(
-                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else { NavigationEngine.stop(); NavigationService.setNavigationDestination(null) } },
+                onClick = { if (NavigationSimulator.isRunning) NavigationSimulator.stop() else { NavigationEngines.real.stop(); NavigationService.setNavigationDestination(null) } },
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (sim.running) "停止模擬" else "結束導航") }
         }
@@ -579,11 +581,11 @@ fun NavigationMap(
                 onClick = {
                     val selectedRoute = RealRouteStore.route
                     val fix = NavigationService.location.value
-                    if (selectedRoute != null && fix != null && running && !NavigationSimulator.isRunning) {
+                    if (selectedRoute != null && fix != null && !fix.isFromMockProvider && fix.provider != "CarWithinSimulator" && NavigationService.running.value && !NavigationSimulator.isRunning && NavigationEngines.real.state.value.status == NavigationStatus.IDLE) {
                         NavigationService.setNavigationDestination(RealRouteStore.destination?.let { LatLng(it.latitude, it.longitude) } ?: selectedRoute.points.last())
                         manualMessage = ""
-                        NavigationEngine.start(selectedRoute)
-                        NavigationEngine.updateLocation(fix)
+                        NavigationEngines.real.start(selectedRoute)
+                        NavigationEngines.real.updateLocation(fix)
                         followLocation = true
                         firstFix = true
                     }
@@ -609,7 +611,7 @@ fun NavigationMap(
                     simulatorError = ""
                     val selected = RealRouteStore.route
                     if (selected != null && !NavigationSimulator.isRunning &&
-                        NavigationService.running.value && NavigationEngine.state.value.status == NavigationStatus.IDLE) {
+                        NavigationService.running.value && NavigationEngines.real.state.value.status == NavigationStatus.IDLE) {
                         try {
                             NavigationSimulator.start(selected, RealRouteStore.destination?.let { LatLng(it.latitude, it.longitude) } ?: selected.points.last())
                             if (!NavigationSimulator.isRunning) simulatorError = "無法啟動模擬：路線無效"
