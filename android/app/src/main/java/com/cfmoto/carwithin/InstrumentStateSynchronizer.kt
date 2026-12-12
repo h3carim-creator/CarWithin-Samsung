@@ -77,9 +77,9 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         val now = SystemClock.elapsedRealtime()
         // Simulator and service updates run on Main; no suspension between these reads.
         val sim = NavigationSimulator.state.value
-        val route = if (sim.running) NavigationEngine.getCurrentRoute() else null
+        val route = if (sim.running) NavigationEngines.simulation.getCurrentRoute() else null
         val accepted = sim.running && route != null
-        val raw = if (accepted) NavigationEngine.state.value else NavigationState()
+        val raw = if (accepted) NavigationEngines.simulation.state.value else NavigationState()
         val fix = if (accepted) NavigationSimulator.location.value else null
         val age = fix?.let { now - it.elapsedRealtimeNanos / 1_000_000L }
         val fresh = age != null && age in 0L..3000L
