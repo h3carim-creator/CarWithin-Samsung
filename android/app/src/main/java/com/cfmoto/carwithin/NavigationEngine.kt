@@ -39,7 +39,7 @@ data class NavigationState(
     val gpsReliable: Boolean = false
 )
 
-class NavigationEngineCore internal constructor() {
+class NavigationEngineCore internal constructor(private val simulation: Boolean) {
 
     private val EARTH_RADIUS = 6371000.0
 
@@ -208,6 +208,8 @@ class NavigationEngineCore internal constructor() {
 
     @Synchronized
     fun updateLocation(location: Location) {
+        if (simulation != (location.provider == "CarWithinSimulator")) return
+        if (!simulation && location.isFromMockProvider) return
 
         val currentRoute = route ?: return
 
@@ -817,19 +819,8 @@ class NavigationEngineCore internal constructor() {
     }
 }
 
-/** Legacy entry point remains unchanged until callers are migrated together. */
-object NavigationEngine {
-    internal val legacy = NavigationEngineCore()
-    val state = legacy.state
-    fun start(newRoute: MotorcycleRoute) = legacy.start(newRoute)
-    fun stop() = legacy.stop()
-    fun getCurrentRoute(): MotorcycleRoute? = legacy.getCurrentRoute()
-    fun onLocationUnavailable() = legacy.onLocationUnavailable()
-    fun updateLocation(location: Location) = legacy.updateLocation(location)
-}
-
-/** Independent cores; not wired to production callers in this stage. */
+/** Independent navigation cores. Callers must select their source explicitly. */
 internal object NavigationEngines {
-    val real = NavigationEngineCore()
-    val simulation = NavigationEngineCore()
+    val real = NavigationEngineCore(false)
+    val simulation = NavigationEngineCore(true)
 }
