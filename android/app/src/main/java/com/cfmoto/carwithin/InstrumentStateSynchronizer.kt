@@ -104,6 +104,9 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         return controller.copyLatestFrame()
     }
 
+    fun hasFreshFrame(): Boolean = controller.hasFreshFrame()
+    fun workerAlive(): Boolean = controller.workerAlive() && job?.isActive == true && mapJob?.isActive == true
+
     fun powerSample(requested: Boolean, held: Boolean) { checkMain(); controller.powerSample(requested, held) }
 
     fun screenChanged(off: Boolean) { checkMain(); controller.screenChanged(off) }
