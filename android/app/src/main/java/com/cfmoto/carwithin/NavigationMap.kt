@@ -495,6 +495,8 @@ fun NavigationMap(
                     if (fix != null && !NavigationSimulator.isRunning && NavigationService.running.value) {
                         clearRoute()
                         val id = requestId
+                        val realSession = NavigationEngines.real.sessionId
+                        val simSession = NavigationEngines.simulation.sessionId
                         followLocation = false
                         routing = true
                         routeMessage = "正在規劃摩托車路線..."
@@ -504,7 +506,7 @@ fun NavigationMap(
                                     fix.latitude, fix.longitude,
                                     place.latitude, place.longitude
                                 )
-                                if (id == requestId && !NavigationSimulator.isRunning && NavigationService.running.value) {
+                                if (id == requestId && realSession == NavigationEngines.real.sessionId && simSession == NavigationEngines.simulation.sessionId && !NavigationSimulator.isRunning && NavigationService.running.value) {
                                     val currentMap = map ?: error("地圖尚未就緒")
                                     routeLine = currentMap.addPolyline(
                                         PolylineOptions()
@@ -537,7 +539,7 @@ fun NavigationMap(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                if (id == requestId) {
+                                if (id == requestId && realSession == NavigationEngines.real.sessionId && simSession == NavigationEngines.simulation.sessionId) {
                                     routeLine?.let { map?.removePolyline(it) }
                                     routeLine = null
                                     RealRouteStore.clear()
