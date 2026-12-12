@@ -15,6 +15,14 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val controller = InstrumentRenderController()
     private val maps = InstrumentBackgroundMap(app, controller)
+    private var fault = InstrumentFault.NONE
+    fun setFault(value: InstrumentFault) {
+        checkMain()
+        if (closed || !NavigationSimulator.isRunning || fault == value) return
+        fault = value
+        controller.freezePublishing(value == InstrumentFault.FRAME)
+        maps.setFault(value)
+    }
     private var mapJob: Job? = null
     val diagnostics = controller.diagnostics
     private val _snapshot = MutableStateFlow<InstrumentNavigationState?>(null)
@@ -45,6 +53,7 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
         job = scope.launch {
             while (isActive) {
                 try {
+                    if (fault == InstrumentFault.STATE) { delay(250L); continue }
                     val value = buildSnapshot()
                     controller.submitState(value)
                     _snapshot.value = value
@@ -113,6 +122,9 @@ class InstrumentStateSynchronizer(context: Context) : AutoCloseable {
 
     fun stop() {
         checkMain()
+        fault = InstrumentFault.NONE
+        controller.freezePublishing(false)
+        maps.setFault(InstrumentFault.NONE)
         mapJob?.cancel(); mapJob = null
         maps.reset()
         job?.cancel()
