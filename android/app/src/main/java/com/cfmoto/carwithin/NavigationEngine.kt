@@ -96,6 +96,7 @@ class NavigationEngineCore internal constructor(private val simulation: Boolean)
     @Synchronized
     fun start(newRoute: MotorcycleRoute, preserveSession: Boolean = false) {
 
+        require(newRoute.origin == if (simulation) NavigationRouteOrigin.SIMULATION else NavigationRouteOrigin.REAL)
         require(newRoute.points.size >= 2)
 
         require(newRoute.distanceKm.isFinite())

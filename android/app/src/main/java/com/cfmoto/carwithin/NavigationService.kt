@@ -47,6 +47,10 @@ class NavigationService : Service(), LocationListener {
         private val _rerouting = MutableStateFlow(ReroutingState())
         val rerouting = _rerouting.asStateFlow()
         private var instance: NavigationService? = null
+        internal fun currentRealRerouting(): ReroutingState? {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            return instance?.rerouter?.state?.value
+        }
         private val _voiceStatus = MutableStateFlow("Voice not started")
         val voiceStatus = _voiceStatus.asStateFlow()
         private val _voiceEnabled = MutableStateFlow(true)

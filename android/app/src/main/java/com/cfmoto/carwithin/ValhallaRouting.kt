@@ -25,11 +25,14 @@ data class RouteManeuver(
     val endShapeIndex: Int
 )
 
+enum class NavigationRouteOrigin { REAL, SIMULATION, UNKNOWN }
+
 data class MotorcycleRoute(
     val points: List<LatLng>,
     val distanceKm: Double,
     val durationSeconds: Double,
-    val maneuvers: List<RouteManeuver>
+    val maneuvers: List<RouteManeuver>,
+    val origin: NavigationRouteOrigin = NavigationRouteOrigin.UNKNOWN
 )
 
 object ValhallaRouting {
@@ -48,9 +51,11 @@ object ValhallaRouting {
         startLatitude: Double,
         startLongitude: Double,
         endLatitude: Double,
-        endLongitude: Double
+        endLongitude: Double,
+        origin: NavigationRouteOrigin
     ): MotorcycleRoute = withContext(Dispatchers.IO) {
 
+        require(origin != NavigationRouteOrigin.UNKNOWN)
         require(startLatitude in -90.0..90.0)
         require(endLatitude in -90.0..90.0)
         require(startLongitude in -180.0..180.0)
@@ -171,7 +176,7 @@ object ValhallaRouting {
                         .bufferedReader(Charsets.UTF_8)
                         .use { it.readText() }
 
-                parseRoute(response)
+                parseRoute(response, origin)
 
             } finally {
 
@@ -181,7 +186,8 @@ object ValhallaRouting {
     }
 
     private fun parseRoute(
-        response: String
+        response: String,
+        origin: NavigationRouteOrigin
     ): MotorcycleRoute {
 
         val json = JSONObject(response)
@@ -280,7 +286,8 @@ object ValhallaRouting {
             points = routePoints.toList(),
             distanceKm = distanceKm,
             durationSeconds = durationSeconds,
-            maneuvers = routeManeuvers.toList()
+            maneuvers = routeManeuvers.toList(),
+            origin = origin
         )
     }
 

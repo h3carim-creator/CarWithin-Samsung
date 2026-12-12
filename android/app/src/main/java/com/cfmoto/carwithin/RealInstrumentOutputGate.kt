@@ -8,7 +8,8 @@ import android.os.SystemClock
  */
 internal object RealInstrumentOutputGate {
     enum class Rejection { WRONG_THREAD, SERVICE_STOPPED, SIMULATION_ACTIVE, NO_SESSION,
-        ROUTE_MISMATCH, EXPIRED, SESSION_CHANGED, STATE_CHANGED }
+        ROUTE_MISMATCH, EXPIRED, SESSION_CHANGED, STATE_CHANGED,
+        GPS_CHANGED, ROUTE_SOURCE_INVALID, REROUTE_CHANGED }
 
     sealed class Result {
         data class Accepted(val ticket: Ticket) : Result()
@@ -20,6 +21,9 @@ internal object RealInstrumentOutputGate {
         val capturedAtMs: Long,
         internal val route: MotorcycleRoute,
         internal val navigation: NavigationState,
+        internal val gps: GpsStamp,
+        internal val reroute: ReroutingState,
+        internal val retryPending: Boolean,
         val state: InstrumentNavigationState
     ) {
         companion object {
@@ -33,24 +37,34 @@ internal object RealInstrumentOutputGate {
                 if (session <= 0 || !nav.active || nav.arrived) return Result.Rejected(Rejection.NO_SESSION)
                 val route = engine.getCurrentRoute()
                 if (route == null || route !== RealRouteStore.route) return Result.Rejected(Rejection.ROUTE_MISMATCH)
+                if (route.origin != NavigationRouteOrigin.REAL) return Result.Rejected(Rejection.ROUTE_SOURCE_INVALID)
                 val now = SystemClock.elapsedRealtime()
-                val fix = NavigationService.location.value
-                val fresh = fix != null && fix.provider == android.location.LocationManager.GPS_PROVIDER &&
-                    !fix.isFromMockProvider && fix.hasAccuracy() && fix.accuracy.isFinite() &&
-                    fix.accuracy in 0f..50f && InstrumentSafetyPolicy.fresh(now, fix.elapsedRealtimeNanos / 1000000L, 3000L)
+                val gps = gpsStamp(now)
+                val fresh = gps.fresh
                 val safeNav = if (fresh && nav.gpsReliable) nav else nav.copy(
                     status = NavigationStatus.WAITING_GPS, gpsReliable = false,
                     currentPosition = null, matchedPosition = null, bearing = null)
                 val profile = VehicleProfiles.CFMOTO_450CL_C
-                val reroute = NavigationService.rerouting.value
+                val reroute = NavigationService.currentRealRerouting() ?: return Result.Rejected(Rejection.SERVICE_STOPPED)
                 val state = InstrumentStateFactory.build(profile, TelemetryMode.REAL,
                     VehicleTelemetry(profile.id), safeNav, route, InstrumentRouteSource.REAL,
                     now, System.currentTimeMillis(), rerouting = reroute.requesting,
-                    rerouteFailed = reroute.retryAtElapsedMs > now)
-                val ticket = Ticket(session, now, route, nav, state)
+                    rerouteFailed = reroute.message.startsWith("重新規劃失敗") && reroute.retryAtElapsedMs > now)
+                val ticket = Ticket(session, now, route, nav, gps, reroute, reroute.retryAtElapsedMs > now, state)
                 return validate(ticket)?.let { Result.Rejected(it) } ?: Result.Accepted(ticket)
             }
         }
+    }
+
+    internal data class GpsStamp(val nanos: Long?, val fresh: Boolean, val latitude: Double?, val longitude: Double?, val accuracy: Float?)
+
+    private fun gpsStamp(now: Long): GpsStamp {
+        val fix = NavigationService.location.value
+        val fresh = fix != null && fix.provider == android.location.LocationManager.GPS_PROVIDER &&
+            !fix.isFromMockProvider && fix.hasAccuracy() && fix.accuracy.isFinite() &&
+            fix.accuracy in 0f..50f && fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0 &&
+            InstrumentSafetyPolicy.fresh(now, fix.elapsedRealtimeNanos / 1000000L, 3000L)
+        return GpsStamp(fix?.elapsedRealtimeNanos, fresh, fix?.latitude, fix?.longitude, fix?.accuracy)
     }
 
     fun capture(): Result = Ticket.capture()
@@ -64,10 +78,15 @@ internal object RealInstrumentOutputGate {
         if (NavigationSimulator.isRunning) return Rejection.SIMULATION_ACTIVE
         val engine = NavigationEngines.real
         if (engine.sessionId != ticket.sessionId) return Rejection.SESSION_CHANGED
-        if (!InstrumentSafetyPolicy.fresh(SystemClock.elapsedRealtime(), ticket.capturedAtMs,
+        val now = SystemClock.elapsedRealtime()
+        if (!InstrumentSafetyPolicy.fresh(now, ticket.capturedAtMs,
                 InstrumentSafetyPolicy.STATE_MS)) return Rejection.EXPIRED
         if (engine.getCurrentRoute() !== ticket.route || RealRouteStore.route !== ticket.route)
             return Rejection.ROUTE_MISMATCH
+        if (ticket.route.origin != NavigationRouteOrigin.REAL) return Rejection.ROUTE_SOURCE_INVALID
+        if (gpsStamp(now) != ticket.gps) return Rejection.GPS_CHANGED
+        val reroute = NavigationService.currentRealRerouting() ?: return Rejection.SERVICE_STOPPED
+        if (reroute != ticket.reroute || (reroute.retryAtElapsedMs > now) != ticket.retryPending) return Rejection.REROUTE_CHANGED
         if (engine.state.value !== ticket.navigation) return Rejection.STATE_CHANGED
         return null
     }

@@ -505,7 +505,7 @@ fun NavigationMap(
                             try {
                                 val calculated = ValhallaRouting.calculateRoute(
                                     fix.latitude, fix.longitude,
-                                    place.latitude, place.longitude
+                                    place.latitude, place.longitude, NavigationRouteOrigin.REAL
                                 )
                                 if (id == requestId && realSession == NavigationEngines.real.sessionId && simSession == NavigationEngines.simulation.sessionId && !NavigationSimulator.isRunning && NavigationService.running.value) {
                                     val currentMap = map ?: error("地圖尚未就緒")

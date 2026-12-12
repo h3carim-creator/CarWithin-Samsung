@@ -121,7 +121,8 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
                     check(NavigationSimulator.state.value.rerouteMode != SimulatorRerouteMode.FAILURE) { "模擬網路失敗" }
                     NavigationSimulator.localReroute(start, oldRoute)
                 } else ValhallaRouting.calculateRoute(start.latitude, start.longitude,
-                    destination.latitude, destination.longitude)
+                    destination.latitude, destination.longitude,
+                    if (simulation) NavigationRouteOrigin.SIMULATION else NavigationRouteOrigin.REAL)
                 ensureActive()
                 val nav = engine.state.value
                 val current = latestFix
@@ -132,6 +133,7 @@ class NavigationRerouter(private val scope: CoroutineScope, private val simulati
                 if (current == null || start.distanceTo(current) > 150f) {
                     throw IllegalStateException("目前位置已改變，等待重新規劃")
                 }
+                require(result.origin == if (simulation) NavigationRouteOrigin.SIMULATION else NavigationRouteOrigin.REAL)
                 require(result.points.size >= 2 && result.distanceKm.isFinite() &&
                     result.distanceKm > 0 && result.durationSeconds.isFinite() && result.durationSeconds >= 0)
                 if (simulation) NavigationSimulator.adoptRoute(result)

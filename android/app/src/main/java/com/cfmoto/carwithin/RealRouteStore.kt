@@ -8,12 +8,15 @@ internal object RealRouteStore {
         private set
 
     fun updateReal(value: MotorcycleRoute, target: SearchPlace?) {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!NavigationSimulator.isRunning)
+        require(value.origin == NavigationRouteOrigin.REAL)
         route = value
         destination = target
     }
 
     fun clear() {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         route = null
         destination = null
     }

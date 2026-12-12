@@ -73,10 +73,11 @@ object NavigationSimulator {
         val seconds = km / 60.0 * 3600.0
         return MotorcycleRoute(points, km, seconds, listOf(
             RouteManeuver(1, "TEST ONLY: continue", "", emptyList(), km, seconds, 0, 1),
-            RouteManeuver(4, "TEST ONLY: arrive", "", emptyList(), 0.0, 0.0, 1, 1)))
+            RouteManeuver(4, "TEST ONLY: arrive", "", emptyList(), 0.0, 0.0, 1, 1)), NavigationRouteOrigin.SIMULATION)
     }
     fun adoptRoute(newRoute: MotorcycleRoute) {
         check(isRunning)
+        require(newRoute.origin == NavigationRouteOrigin.SIMULATION)
         val distances = DoubleArray(newRoute.points.size)
         for (i in 1 until distances.size) distances[i] = distances[i-1] + distanceBetween(newRoute.points[i-1], newRoute.points[i])
         require(distances.last().isFinite() && distances.last() > 0)
@@ -111,7 +112,12 @@ object NavigationSimulator {
 
     // Call public control methods on the main thread.
 
-    fun start(newRoute: MotorcycleRoute, target: LatLng = newRoute.points.last()) {
+    fun start(plannedRoute: MotorcycleRoute, target: LatLng = plannedRoute.points.last()) {
+        require(plannedRoute.origin == NavigationRouteOrigin.REAL)
+        val newRoute = plannedRoute.copy(
+            points = plannedRoute.points.map { LatLng(it.latitude, it.longitude) },
+            maneuvers = plannedRoute.maneuvers.map { it.copy(streetNames = it.streetNames.toList()) },
+            origin = NavigationRouteOrigin.SIMULATION)
 
         check(NavigationService.running.value) { "請先啟動獨立 GPS" }
         require(newRoute.points.size >= 2)
