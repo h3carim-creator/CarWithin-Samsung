@@ -10,7 +10,7 @@ internal class GpsCallbackMetrics(private val start: Long, initialInteractive: B
         }
         fun percentile(p: Double): String { if (count == 0L) return "NONE"; val target = kotlin.math.ceil(count*p).toLong(); var sum = 0L
             for (i in bins.indices) { sum += bins[i]; if (sum >= target) return if (i == 301) ">30000" else (i*100).toString() }; return "NONE" }
-        fun report() = "n=$count avg=$mean P50=${percentile(.5)} P95=${percentile(.95)} P99=${percentile(.99)} peak=$peak ms"
+        fun report() = "n=$count avg=$mean P50=${percentile(.5)} P95=${percentile(.95)} P99=${percentile(.99)} peak=$peak ms (P50/P95/P99 bucket upper bounds; >30000 is overflow)"
     }
     private class Group { var raw=0L; var accepted=0L; var dispatch=0L; var duration=0L
         val callback=Histogram(); val acceptedGap=Histogram(); val fixGap=Histogram(); val age=Histogram()

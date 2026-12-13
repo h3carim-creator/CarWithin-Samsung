@@ -60,6 +60,25 @@ class NavigationService : Service(), LocationListener {
             instance?.endGpsObservation(GpsObservationStop.USER_STOPPED)
         }
         private var savedGpsHistory = ""
+        private val gpsLifecycle = GpsObservationLifecycle()
+        private val cleanupHandler = Handler(Looper.getMainLooper())
+        private val _gpsCleanupPending = MutableStateFlow(false)
+        internal val gpsCleanupPending = _gpsCleanupPending.asStateFlow()
+        private var cleanupReport: GpsBackgroundDiagnostics? = null
+        private val cleanupTask = object : Runnable {
+            override fun run() {
+                gpsLifecycle.retry()
+                _gpsCleanupPending.value = gpsLifecycle.blocked
+                cleanupReport?.let { _gpsObservationReport.value = it.report() }
+                if (!gpsLifecycle.blocked) cleanupReport = null
+                else if ((cleanupReport?.wake?.attempts ?: 4) < 4) cleanupHandler.postDelayed(this, 1000L)
+            }
+        }
+        internal fun retryGpsCleanup() {
+            check(Looper.myLooper() == Looper.getMainLooper())
+            cleanupHandler.removeCallbacks(cleanupTask)
+            cleanupTask.run()
+        }
         internal fun gpsReportNow(): String {
             check(Looper.myLooper() == Looper.getMainLooper())
             return instance?.gpsObservation?.report() ?: _gpsObservationReport.value
@@ -70,11 +89,12 @@ class NavigationService : Service(), LocationListener {
         }
         internal fun clearGpsReport() {
             check(Looper.myLooper() == Looper.getMainLooper())
-            if (!_gpsObservationRunning.value) { _gpsObservationReport.value = "Not run"; savedGpsHistory = "" }
+            if (!_gpsObservationRunning.value && !gpsLifecycle.blocked) { _gpsObservationReport.value = "Not run"; savedGpsHistory = "" }
         }
-        internal fun beforeSimulationStart() {
+        internal fun beforeSimulationStart(): Boolean {
             check(Looper.myLooper() == Looper.getMainLooper())
             instance?.endGpsObservation(GpsObservationStop.SIMULATION_STARTED)
+            return gpsLifecycle.canStart()
         }
         internal fun beforeGpsServiceStop() {
             check(Looper.myLooper() == Looper.getMainLooper())
@@ -158,7 +178,7 @@ class NavigationService : Service(), LocationListener {
         override fun onReceive(context: Context, intent: Intent) { gpsObservation?.screenChanged() }
     }
     private fun beginGpsObservation(wakeLock: Boolean): Boolean {
-        if (!_running.value || NavigationSimulator.isRunning || _instrumentRunning.value || gpsObservation != null) return false
+        if (!gpsLifecycle.canStart() || !_running.value || NavigationSimulator.isRunning || _instrumentRunning.value || gpsObservation != null) return false
         try {
             val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(gpsScreenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -172,7 +192,7 @@ class NavigationService : Service(), LocationListener {
             return true
         } catch (e: Exception) {
             endGpsObservation(GpsObservationStop.START_FAILED)
-            _gpsObservationReport.value = "Observation start failed: ${e.javaClass.simpleName}"
+            if (!gpsLifecycle.blocked) _gpsObservationReport.value = "Observation start failed: ${e.javaClass.simpleName}"
             return false
         }
     }
@@ -185,7 +205,17 @@ class NavigationService : Service(), LocationListener {
             try { unregisterReceiver(gpsScreenReceiver) } catch (e: Exception) { Log.w(TAG, "GPS receiver cleanup failed", e) }
             gpsReceiverRegistered = false
         }
-        if (observation != null) { savedGpsHistory = observation.fullHistory(); _gpsObservationReport.value = observation.report() }
+        if (observation != null) {
+            gpsLifecycle.retain(observation.wake)
+            if (gpsLifecycle.blocked) {
+                cleanupReport = observation
+                _gpsCleanupPending.value = true
+                cleanupHandler.removeCallbacks(cleanupTask)
+                cleanupHandler.postDelayed(cleanupTask, 1000L)
+            }
+            savedGpsHistory = observation.fullHistory()
+            _gpsObservationReport.value = observation.report()
+        }
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val rerouter = NavigationRerouter(serviceScope)
@@ -224,6 +254,7 @@ class NavigationService : Service(), LocationListener {
         if (!_running.value || !NavigationSimulator.isRunning || fps !in 1..10) return false
         if (instrument != null) return true
         endGpsObservation(GpsObservationStop.INSTRUMENT_STARTED)
+        if (!gpsLifecycle.canStart()) return false
         _instrumentError.value = null
         try {
             val sync = InstrumentStateSynchronizer(this)
